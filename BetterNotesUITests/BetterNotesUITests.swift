@@ -1249,6 +1249,42 @@ final class BetterNotesUITests: XCTestCase {
         XCTAssertTrue(b.waitForNonExistence(timeout: 5), "the drag did not select the second notebook")
     }
 
+    /// Holding the drag at the bottom edge scrolls the library and keeps
+    /// selecting, and what was selected before it scrolled away stays selected.
+    func testDragSelectAutoScrollsToNotebooksBelowTheScreen() {
+        app.terminate()
+        app.launchArguments.append(contentsOf: ["-ui-testing-seed-notebooks", "40"])
+        app.launch()
+        let seeds = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Seed '"))
+        XCTAssertTrue(seeds.firstMatch.waitForExistence(timeout: 10))
+        app.buttons["library-select"].tap()
+
+        func labels(selectedOnly: Bool = false) -> Set<String> {
+            let query = selectedOnly
+                ? app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Seed ' AND isSelected == true"))
+                : seeds
+            return Set(query.allElementsBoundByIndex.map(\.label))
+        }
+        let visibleAtStart = labels()
+        let start = seeds.firstMatch
+        let startLabel = start.label
+        XCTAssertGreaterThan(visibleAtStart.count, 0)
+
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.5,
+                   thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: start.frame.midX / app.frame.width, dy: 0.985)),
+                   withVelocity: .slow, thenHoldForDuration: 2.5)
+
+        let reached = labels(selectedOnly: true).subtracting(visibleAtStart)
+        XCTAssertFalse(reached.isEmpty, "holding at the bottom edge never scrolled to new notebooks; selected \(labels(selectedOnly: true).sorted()), visible at start \(visibleAtStart.sorted())")
+
+        let first = app.buttons[startLabel].firstMatch
+        var swipes = 0
+        while !first.exists && swipes < 30 { app.swipeDown(velocity: .fast); swipes += 1 }
+        XCTAssertTrue(first.waitForExistence(timeout: 5), "never scrolled back to \(startLabel)")
+        XCTAssertTrue(first.isSelected, "the notebook the drag began on lost its selection while scrolling")
+    }
+
     /// Duplicate, Copy/Paste and Delete in the selection menu must act on the
     /// ink, not just dismiss the selection. Each effect is proved by lassoing
     /// the same area again and seeing whether anything is left to select.

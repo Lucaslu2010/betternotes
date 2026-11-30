@@ -234,6 +234,13 @@ struct LibraryView: View {
     @State private var dragSelectBase: Set<LibraryItemKey>?
     @State private var dragSelectAdds = true
     @State private var isDragSelecting = false
+    @State private var dragStart = CGPoint.zero
+    @State private var dragFingerX: CGFloat = 0
+    @State private var dragViewportY: CGFloat = 0
+    @State private var dragContentBias: CGFloat = 0
+    @State private var dragFrameCache: [LibraryItemKey: CGRect] = [:]
+    @State private var autoScrollTask: Task<Void, Never>?
+    @State private var scrollBox = ScrollViewBox()
     @State private var movingSelection = false
     @State private var confirmingBulkTrash = false
     @AppStorage(AppPreferenceKey.libraryFolderPaths) private var storedFolderPaths = "[]"
@@ -452,8 +459,10 @@ struct LibraryView: View {
                     }
                     }
                     .coordinateSpace(name: LibraryDragSelect.space)
+                    .background(LibraryDragSelectRecognizer(
+                        box: scrollBox, isEnabled: isSelecting,
+                        onBegan: { beginDragSelect(at: $0, inScroll: $1) }, onMoved: { moveDragSelect(to: $0, inScroll: $1) }, onEnded: { finishDragSelect() }))
                     .onPreferenceChange(NotebookFramesKey.self) { itemFrames = $0 }
-                    .simultaneousGesture(dragSelectGesture, including: isSelecting ? .all : .none)
                 }
                 .scrollDisabled(isDragSelecting)
             }
@@ -480,31 +489,78 @@ struct LibraryView: View {
     private func toggleSelection(_ notebook: Notebook) { toggleSelection(.notebook(notebook.stableID)) }
 
     /// Press and hold, then drag across notebooks to select (or deselect) a
-    /// whole run at once. The first notebook touched decides which.
-    private var dragSelectGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.25)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(LibraryDragSelect.space)))
-            .onChanged { value in
-                guard case .second(true, let drag?) = value else { return }
-                if dragSelectBase == nil {
-                    dragSelectBase = selection
-                    let hitStart = itemFrames.first { $0.value.contains(drag.startLocation) }?.key
-                    dragSelectAdds = hitStart.map { !selection.contains($0) } ?? true
-                    isDragSelecting = true
-                }
-                let rect = CGRect(x: min(drag.startLocation.x, drag.location.x), y: min(drag.startLocation.y, drag.location.y),
-                                  width: abs(drag.location.x - drag.startLocation.x), height: abs(drag.location.y - drag.startLocation.y))
-                let hit = Set(itemFrames.filter { $0.value.intersects(rect) || $0.value.contains(drag.location) }.keys)
-                let base = dragSelectBase ?? []
-                selection = dragSelectAdds ? base.union(hit) : base.subtracting(hit)
+    /// whole run at once. The first notebook touched decides which. `location`
+    /// is in the space the notebook frames use; `inScroll` is the same point in
+    /// the scroll view's own coordinates.
+    private func beginDragSelect(at location: CGPoint, inScroll: CGPoint) {
+        dragSelectBase = selection
+        dragStart = location
+        dragFrameCache = itemFrames
+        let hitStart = itemFrames.first { $0.value.contains(location) }?.key
+        dragSelectAdds = hitStart.map { !selection.contains($0) } ?? true
+        isDragSelecting = true
+        moveDragSelect(to: location, inScroll: inScroll)
+        startDragAutoScroll()
+    }
+
+    private func moveDragSelect(to location: CGPoint, inScroll: CGPoint) {
+        guard isDragSelecting else { return }
+        let offset = scrollBox.view?.contentOffset.y ?? 0
+        dragFingerX = location.x
+        dragViewportY = inScroll.y - offset
+        dragContentBias = location.y - inScroll.y
+        updateDragSelection(to: location)
+    }
+
+    /// Selects everything between where the drag began and `location`, both in
+    /// scrolling-content coordinates. Frames seen earlier in the drag are kept,
+    /// because lazy rows that scroll away stop reporting theirs.
+    private func updateDragSelection(to location: CGPoint) {
+        dragFrameCache.merge(itemFrames) { $1 }
+        let rect = CGRect(x: min(dragStart.x, location.x), y: min(dragStart.y, location.y),
+                          width: abs(location.x - dragStart.x), height: abs(location.y - dragStart.y))
+        let hit = Set(dragFrameCache.filter { $0.value.intersects(rect) || $0.value.contains(location) }.keys)
+        let base = dragSelectBase ?? []
+        selection = dragSelectAdds ? base.union(hit) : base.subtracting(hit)
+    }
+
+    /// Scrolls the library while the finger rests near its top or bottom edge,
+    /// extending the selection as new items pass under it. The finger sends no
+    /// events while held still, so this runs on its own clock.
+    private func startDragAutoScroll() {
+        autoScrollTask?.cancel()
+        autoScrollTask = Task { @MainActor in
+            var last = ContinuousClock.now
+            while !Task.isCancelled && isDragSelecting {
+                try? await Task.sleep(for: .milliseconds(16))
+                let now = ContinuousClock.now
+                let dt = CGFloat((now - last) / .seconds(1))
+                last = now
+                guard let scroll = scrollBox.view else { continue }
+                let inset = scroll.adjustedContentInset
+                let velocity = LibraryDragSelect.autoScrollVelocity(
+                    fingerY: dragViewportY, top: inset.top, bottom: scroll.bounds.height - inset.bottom)
+                guard velocity != 0 else { continue }
+                let minY = -inset.top
+                let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+                let newY = min(max(scroll.contentOffset.y + velocity * dt, minY), maxY)
+                guard newY != scroll.contentOffset.y else { continue }
+                scroll.contentOffset.y = newY
+                updateDragSelection(to: CGPoint(x: dragFingerX, y: dragViewportY + newY + dragContentBias))
             }
-            .onEnded { _ in
-                dragSelectBase = nil
-                isDragSelecting = false
-            }
+        }
+    }
+
+    private func finishDragSelect() {
+        autoScrollTask?.cancel()
+        autoScrollTask = nil
+        dragSelectBase = nil
+        dragFrameCache = [:]
+        isDragSelecting = false
     }
 
     private func endSelecting() {
+        finishDragSelect()
         isSelecting = false
         selection = []
         itemFrames = [:]
