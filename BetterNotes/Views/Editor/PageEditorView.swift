@@ -164,6 +164,7 @@ struct PageEditorView: View {
     @AppStorage(AppPreferenceKey.inkQuestionsEnabled) private var inkQuestionsEnabled = true
     @AppStorage(AppPreferenceKey.scribbleToErase) private var scribbleToErase = true
 
+    @State private var scribbleToast: ScribbleUndoToast?
     @State private var canvas: PKCanvasView = PencilInputCanvasView()
 
     @State private var selectedElementID: PersistentIdentifier?
@@ -690,12 +691,31 @@ struct PageEditorView: View {
                         persistInk()
                     }
                 },
+                onScribbleErased: { count, undo in
+                    let toast = ScribbleUndoToast(count: count, undo: undo)
+                    withAnimation { scribbleToast = toast }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(4))
+                        if scribbleToast?.id == toast.id { withAnimation { scribbleToast = nil } }
+                    }
+                },
                 onShapePreviewChange: { preview in
                     heldShapePreview = preview
                 },
                 coordinatorHolder: canvasCoordinator
             )
             .ignoresSafeArea(.keyboard)
+            .overlay(alignment: .bottom) {
+                if let toast = scribbleToast {
+                    UndoBanner(message: toast.message) {
+                        toast.undo()
+                        scribbleToast = nil
+                    }
+                    .padding(.bottom, 70)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .id(toast.id)
+                }
+            }
 
             if let heldShapePreview {
                 ShapePreviewOverlay(drawing: heldShapePreview)
@@ -4749,5 +4769,15 @@ struct AIProviderSettingsSheet: View {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+}
+
+/// The short "Erased N strokes — Undo" message shown after a scratch-out.
+struct ScribbleUndoToast: Identifiable {
+    let id = UUID()
+    let count: Int
+    let undo: () -> Void
+    var message: String {
+        count == 1 ? AppLocalization.text("Erased 1 stroke") : String(format: AppLocalization.text("Erased %lld strokes"), count)
     }
 }
