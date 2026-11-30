@@ -226,6 +226,7 @@ struct LibraryView: View {
     @State private var indexingCompleted = 0
     @AppStorage(AppPreferenceKey.librarySort) private var librarySort = LibrarySort.modified.rawValue
     @AppStorage(AppPreferenceKey.libraryLayout) private var libraryLayoutRaw = LibraryLayout.grid.rawValue
+    @AppStorage(AppPreferenceKey.libraryCoverPreview) private var coverPreview = false
     @State private var isSelecting = false
     @State private var selection: Set<LibraryItemKey> = []
     @State private var itemFrames: [LibraryItemKey: CGRect] = [:]
@@ -907,6 +908,8 @@ struct LibraryView: View {
                                 }
                                 .accessibilityIdentifier("library-layout-\(layout.rawValue)")
                             }
+                            Toggle("Show First Page on Covers", systemImage: "doc.richtext", isOn: $coverPreview)
+                                .accessibilityIdentifier("library-cover-preview")
                         }
                     } label: {
                         Image(systemName: libraryLayout.icon)
@@ -1226,8 +1229,18 @@ struct LibraryView: View {
                 Text("No notebooks in \(librarySection.label) match the current folder and tag filters.")
             }
         } actions: {
-            Button("Clear Filters", action: clearFilters)
-                .buttonStyle(.borderedProminent)
+            if selectedFolder != nil && selectedTags.isEmpty && librarySection == .notes {
+                // An empty folder wants content, not a filter reset.
+                Button("New Notebook", systemImage: "plus") { showingNewNotebook = true }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("empty-folder-new-notebook")
+                Button("Import Document", systemImage: "doc.badge.plus") { activeImporter = .document }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("empty-folder-import")
+            } else {
+                Button("Clear Filters", action: clearFilters)
+                    .buttonStyle(.borderedProminent)
+            }
         }
     }
 
@@ -1961,6 +1974,13 @@ private var emptyState: some View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .accessibilityIdentifier("empty-new-notebook")
+                Button {
+                    activeImporter = .document
+                } label: {
+                    Label("Import a PDF or Image", systemImage: "doc.badge.plus")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("empty-import")
             }
         }
     }

@@ -45,6 +45,7 @@
 		4DE7479CE288C68E1F05A580 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 43A86D9B08FAE24310C914D1 /* InfoPlist.xcstrings */; };
 		4E7313EBCD6D100F59F6EB18 /* AssistantCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D58001999285418656D51F4 /* AssistantCoordinatorTests.swift */; };
 		5120CC6068289F5AC7F0FDE4 /* InkQuestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = D252DDCC1A096D4367E3DE41 /* InkQuestion.swift */; };
+		5197746825618409649C9B67 /* CoverPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 917EAC953E7948C256747129 /* CoverPreviewTests.swift */; };
 		55EB4EEDD6802C90E0B63026 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = FFC73892DB3EED9585932563 /* Localizable.xcstrings */; };
 		584290111508B7459C3864E3 /* AppLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99EC66D96F3B03B69777188A /* AppLocalization.swift */; };
 		5A1194C985B0E60A71A51F73 /* NoteCorpusIndexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0484CDDAB29CF8015C9AC80 /* NoteCorpusIndexer.swift */; };
@@ -55,6 +56,7 @@
 		6DED1FC956398975A3AD852B /* OCRSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9420AFAE4376DD44C82472F /* OCRSettingsStore.swift */; };
 		6E2E3AA92F36CF11F45F3AD9 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5DD98C9407E250E3325D54ED /* PrivacyInfo.xcprivacy */; };
 		6F8FB01718CC7451DBB044D6 /* AIModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB6E06CF172354818AA9E115 /* AIModels.swift */; };
+		709EC4F0DF01DE9FD544DB01 /* CoverPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D3FA35BB13E010A2C6A67DE /* CoverPreview.swift */; };
 		716CDF61611AE02AF738364A /* ToolSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4404CF85FDA1DE1CBFCD4EE3 /* ToolSettings.swift */; };
 		71BFC10075C49F6703953C4F /* AssistantCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45F8AFD04B897523D202E60 /* AssistantCoordinator.swift */; };
 		73F2738AAF71D2F095645044 /* NotebookCover.swift in Sources */ = {isa = PBXBuildFile; fileRef = A48C7A01F7D06D1931F26481 /* NotebookCover.swift */; };
@@ -170,6 +172,7 @@
 		4B66873371464A347F0B858A /* HandwritingOCR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandwritingOCR.swift; sourceTree = "<group>"; };
 		4C4D385C6509D1319EE1BE4F /* FolderBrowserComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderBrowserComponents.swift; sourceTree = "<group>"; };
 		4CDCC5ED911AF06EF94DF8D4 /* MockAIURLProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockAIURLProtocol.swift; sourceTree = "<group>"; };
+		4D3FA35BB13E010A2C6A67DE /* CoverPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoverPreview.swift; sourceTree = "<group>"; };
 		4F4CF82F055B083CE7D0EA8A /* SmartImageExtractorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartImageExtractorTests.swift; sourceTree = "<group>"; };
 		5089C663575B007F3DC382B1 /* InkInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkInteractionTests.swift; sourceTree = "<group>"; };
 		50DF0F3E47FD225BB3020A4A /* PDFExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFExport.swift; sourceTree = "<group>"; };
@@ -193,6 +196,7 @@
 		7D7754400D91486C74DB4354 /* BetterNotesMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetterNotesMacApp.swift; sourceTree = "<group>"; };
 		7F12323FC225A0709A12B5A1 /* NotebookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookView.swift; sourceTree = "<group>"; };
 		8A52E7FC868A515B41004197 /* BetterNotesMac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BetterNotesMac.entitlements; sourceTree = "<group>"; };
+		917EAC953E7948C256747129 /* CoverPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoverPreviewTests.swift; sourceTree = "<group>"; };
 		99EC66D96F3B03B69777188A /* AppLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLocalization.swift; sourceTree = "<group>"; };
 		99F7BFA05085A1C6079AF31D /* MacLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacLibraryView.swift; sourceTree = "<group>"; };
 		9B603CDFEA1DBBF8C96967EA /* BetterNotesMacTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetterNotesMacTests.swift; sourceTree = "<group>"; };
@@ -346,6 +350,7 @@
 				C3C628380E170AFD8F7D8C94 /* AudioPlaybackTests.swift */,
 				69A1CF0A4F483F531B8F7EA5 /* AudioRecorderTests.swift */,
 				5A030ECA598B25CCEDA0D514 /* BetterNotesTests.swift */,
+				917EAC953E7948C256747129 /* CoverPreviewTests.swift */,
 				DDFE1B085C49B3F6EA76AEE4 /* DocumentSupportTests.swift */,
 				643FF339D6F3269076E50A47 /* ElementLayerOrderTests.swift */,
 				72F55E1B438E6BACD4468156 /* HandwritingOCRTests.swift */,
@@ -458,6 +463,7 @@
 			isa = PBXGroup;
 			children = (
 				56368ED9EA30DB68183F25B5 /* CoverCustomizationSheet.swift */,
+				4D3FA35BB13E010A2C6A67DE /* CoverPreview.swift */,
 				4C4D385C6509D1319EE1BE4F /* FolderBrowserComponents.swift */,
 				593920226910E074DE35C8D4 /* LibraryLayoutComponents.swift */,
 				C830D7073F7B9C3BFCCA1BDB /* LibraryView.swift */,
@@ -703,6 +709,7 @@
 				C14AE64D245F7B83ACB545A3 /* AudioPlaybackTests.swift in Sources */,
 				12C4278C52430D845597B682 /* AudioRecorderTests.swift in Sources */,
 				3CCA392BD4D28C372BB1A856 /* BetterNotesTests.swift in Sources */,
+				5197746825618409649C9B67 /* CoverPreviewTests.swift in Sources */,
 				FE241F8B93DDEDE1C2AE7762 /* DocumentSupportTests.swift in Sources */,
 				CCF3DD11BDEDBC5543514143 /* ElementLayerOrderTests.swift in Sources */,
 				D0AC178F35CFE7CFB53F8D88 /* HandwritingOCRTests.swift in Sources */,
@@ -739,6 +746,7 @@
 				2FF752AEFE469AA83846AF70 /* BetterNotesApp.swift in Sources */,
 				1CAFEDD32144C411E473E931 /* CloudTranslator.swift in Sources */,
 				CF695A9D56F0880E592647F8 /* CoverCustomizationSheet.swift in Sources */,
+				709EC4F0DF01DE9FD544DB01 /* CoverPreview.swift in Sources */,
 				3456DEB0750154054DE6F78C /* DisableInteractivePop.swift in Sources */,
 				046A0A83702E61B8A172CF2D /* DocumentImporter.swift in Sources */,
 				17FCFD08A8441ABE52EA6CDC /* EditorToolbar.swift in Sources */,
