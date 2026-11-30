@@ -7,6 +7,7 @@ enum AppPreferenceKey {
     static let librarySort = "library.sort"
     static let libraryLayout = "library.layout"
     static let libraryCoverPreview = "library.coverPreview"
+    static let recentSearches = "library.recentSearches"
     static let libraryFolderPaths = "library.folderPaths"
     static let scribbleToErase = "drawing.scribbleToErase"
     static let recentColors = "drawing.recentColors"

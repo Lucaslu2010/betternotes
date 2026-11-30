@@ -227,6 +227,7 @@ struct LibraryView: View {
     @AppStorage(AppPreferenceKey.librarySort) private var librarySort = LibrarySort.modified.rawValue
     @AppStorage(AppPreferenceKey.libraryLayout) private var libraryLayoutRaw = LibraryLayout.grid.rawValue
     @AppStorage(AppPreferenceKey.libraryCoverPreview) private var coverPreview = false
+    @AppStorage(AppPreferenceKey.recentSearches) private var recentSearches = ""
     @State private var isSelecting = false
     @State private var selection: Set<LibraryItemKey> = []
     @State private var itemFrames: [LibraryItemKey: CGRect] = [:]
@@ -794,7 +795,21 @@ struct LibraryView: View {
         libraryContent
         .navigationTitle(libraryTitle)
         .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search notebooks, text, handwriting")
-        .onSubmit(of: .search) { performSearch() }
+        .searchSuggestions {
+            // Shown while the field is empty: tap to repeat an earlier search.
+            if searchText.isEmpty {
+                ForEach(RecentSearches.list(recentSearches), id: \.self) { query in
+                    Label(query, systemImage: "clock.arrow.circlepath").searchCompletion(query)
+                }
+                if !recentSearches.isEmpty {
+                    Button("Clear Recent Searches", role: .destructive) { recentSearches = "" }
+                }
+            }
+        }
+        .onSubmit(of: .search) {
+            recentSearches = RecentSearches.adding(searchText, to: recentSearches)
+            performSearch()
+        }
         .onChange(of: searchText) { _, newValue in
             searchAnswerTask?.cancel()
             assistantCoordinator.cancel()

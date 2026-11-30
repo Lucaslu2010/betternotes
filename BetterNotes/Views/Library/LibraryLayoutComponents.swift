@@ -163,3 +163,21 @@ struct MoveNotebooksSheet: View {
         } catch { saveError = error.localizedDescription }
     }
 }
+
+/// The last few searches, newest first, stored as one newline-separated string.
+enum RecentSearches {
+    static let limit = 8
+
+    static func list(_ stored: String) -> [String] {
+        stored.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// Adds `query` to the front, dropping an earlier copy that differs only by case.
+    static func adding(_ query: String, to stored: String) -> String {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\n") else { return stored }
+        var items = list(stored).filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
+        items.insert(trimmed, at: 0)
+        return items.prefix(limit).joined(separator: "\n")
+    }
+}
