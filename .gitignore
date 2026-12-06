@@ -8,3 +8,8 @@ DerivedData/
 __pycache__/
 *.pyc
 ocr-bench/
+
+# Local agent instructions
+/CLAUDE.md
+# Local OCR experiments contain private credentials.
+/IGNOREFORGIT_PADDLEOCR_*.py

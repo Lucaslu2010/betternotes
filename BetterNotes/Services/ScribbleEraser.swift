@@ -2,7 +2,7 @@ import Foundation
 import PencilKit
 
 /// Conservative scratch-out recognition in page coordinates. A gesture needs
-/// three substantial passes and must cross existing ink more than once.
+/// three substantial passes and must cross or enclose existing ink.
 /// Ordinary writing, underlining, circles and blank-area scribbles stay ink.
 enum ScribbleEraser {
     static func containsScratch(in drawing: PKDrawing, newStrokesFrom start: Int) -> Bool {
@@ -18,14 +18,25 @@ enum ScribbleEraser {
             let scratch = points(in: strokes[index])
             guard isScratch(scratch) else { continue }
             let scratchBounds = bounds(of: scratch)
-            let padding = min(18, max(12, min(scratchBounds.width, scratchBounds.height) * 0.5))
-            let area = scratchBounds.insetBy(dx: -padding, dy: -padding)
+            let outline = convexHull(of: scratch)
+            // A small, fixed allowance makes boundary hits reliable without
+            // expanding into the lines above and below the gesture.
+            let tolerance: CGFloat = 3
+            let area = scratchBounds.insetBy(dx: -tolerance, dy: -tolerance)
             var targets: [Int] = []
             for target in 0..<start where !removed.contains(target) {
                 guard strokes[target].renderBounds.intersects(area) else { continue }
                 let ink = points(in: strokes[target])
-                guard ink.count > 1,
-                      Double(ink.filter { area.contains($0) }.count) / Double(ink.count) >= 0.2 else { continue }
+                guard !ink.isEmpty else { continue }
+                let insideCount = ink.filter { contains($0, in: outline, tolerance: tolerance) }.count
+                // Include detached marks and strokes inside the scribbled
+                // envelope even when the pen passed around, rather than over,
+                // them. Never infer membership from a nearby character's bounds.
+                if insideCount == ink.count {
+                    targets.append(target)
+                    continue
+                }
+                guard Double(insideCount) / Double(ink.count) >= 0.2 else { continue }
                 var crossings = 0
                 for (a, b) in zip(scratch, scratch.dropFirst()) {
                     if zip(ink, ink.dropFirst()).contains(where: { intersects(a, b, $0.0, $0.1) }) {
@@ -36,17 +47,6 @@ enum ScribbleEraser {
                 if crossings >= 2 { targets.append(target) }
             }
             if !targets.isEmpty {
-                // Include punctuation dots and short detached strokes near a
-                // directly crossed character. Do not absorb adjacent words.
-                let directlyHitBounds = targets.reduce(CGRect.null) { $0.union(strokes[$1].renderBounds) }
-                for target in 0..<start where !removed.contains(target) && !targets.contains(target) {
-                    let dot = strokes[target].renderBounds
-                    guard max(dot.width, dot.height) <= 16,
-                          dot.midX >= area.minX, dot.midX <= area.maxX,
-                          dot.maxX >= directlyHitBounds.minX - 10, dot.minX <= directlyHitBounds.maxX + 10,
-                          dot.minY <= directlyHitBounds.maxY + 22, dot.maxY >= directlyHitBounds.minY - 22 else { continue }
-                    targets.append(target)
-                }
                 removed.formUnion(targets)
                 removed.insert(index)
             }
@@ -105,6 +105,42 @@ enum ScribbleEraser {
             minY = min(minY, point.y); maxY = max(maxY, point.y)
         }
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    private static func cross(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> CGFloat {
+        (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    }
+
+    private static func convexHull(of points: [CGPoint]) -> [CGPoint] {
+        let sorted = points.sorted { $0.x == $1.x ? $0.y < $1.y : $0.x < $1.x }
+        guard sorted.count > 1 else { return sorted }
+        func chain(_ points: [CGPoint]) -> [CGPoint] {
+            var result: [CGPoint] = []
+            for point in points {
+                while result.count >= 2 && cross(result[result.count - 2], result[result.count - 1], point) <= 0 {
+                    result.removeLast()
+                }
+                result.append(point)
+            }
+            return result
+        }
+        return Array(chain(sorted).dropLast()) + Array(chain(Array(sorted.reversed())).dropLast())
+    }
+
+    private static func contains(_ point: CGPoint, in outline: [CGPoint], tolerance: CGFloat) -> Bool {
+        guard let first = outline.first else { return false }
+        if outline.count == 1 { return hypot(point.x - first.x, point.y - first.y) <= tolerance }
+        var inside = outline.count >= 3
+        for index in outline.indices {
+            let a = outline[index], b = outline[(index + 1) % outline.count]
+            if cross(a, b, point) < 0 { inside = false }
+            let dx = b.x - a.x, dy = b.y - a.y
+            let lengthSquared = dx * dx + dy * dy
+            let t = lengthSquared > 0
+                ? min(1, max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared)) : 0
+            if hypot(point.x - a.x - t * dx, point.y - a.y - t * dy) <= tolerance { return true }
+        }
+        return inside
     }
 
     private static func intersects(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> Bool {
