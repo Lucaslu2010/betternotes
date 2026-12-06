@@ -30,16 +30,51 @@ final class InkInteractionTests: XCTestCase {
         XCTAssertFalse(ScribbleEraser.containsScratch(in: drawing, newStrokesFrom: 2))
     }
 
-    func testThreePassScratchAlsoRemovesNearbyQuestionDot() throws {
+    func testScratchKeepsDetachedMarksOutsideItsVerticalExtent() throws {
         let body = stroke([CGPoint(x: 60, y: 25), CGPoint(x: 60, y: 72)])
         let dot = stroke([CGPoint(x: 60, y: 85), CGPoint(x: 61, y: 85)])
+        let above = stroke([CGPoint(x: 60, y: 20), CGPoint(x: 61, y: 20)])
+        let below = stroke([CGPoint(x: 60, y: 65), CGPoint(x: 61, y: 65)])
         let adjacentDot = stroke([CGPoint(x: 180, y: 85), CGPoint(x: 181, y: 85)])
         let lighterScratch = stroke(Array(scratchPoints.prefix(4)))
         let result = try XCTUnwrap(ScribbleEraser.erasing(
-            in: PKDrawing(strokes: [body, dot, adjacentDot, lighterScratch]), newStrokesFrom: 3
+            in: PKDrawing(strokes: [body, dot, above, below, adjacentDot, lighterScratch]), newStrokesFrom: 5
         ))
-        XCTAssertEqual(result.strokes.count, 1)
-        XCTAssertEqual(result.strokes[0].path[0].location, adjacentDot.path[0].location)
+        XCTAssertEqual(result.strokes.map { $0.path[0].location }, [dot, above, below, adjacentDot].map { $0.path[0].location })
+    }
+
+    func testScratchRemovesEnclosedInkWithoutCrossingIt() throws {
+        let enclosed = [
+            stroke([CGPoint(x: 60, y: 48), CGPoint(x: 61, y: 48)]),
+            stroke([CGPoint(x: 80, y: 52), CGPoint(x: 85, y: 52)]),
+            stroke([CGPoint(x: 100, y: 54), CGPoint(x: 101, y: 54)])
+        ]
+        let result = try XCTUnwrap(ScribbleEraser.erasing(
+            in: PKDrawing(strokes: enclosed + [stroke(scratchPoints)]), newStrokesFrom: enclosed.count
+        ))
+        XCTAssertTrue(result.strokes.isEmpty, "Detached ink inside the gesture must not need a direct crossing")
+    }
+
+    func testScratchUsesItsOutlineRatherThanTheBoundingRectangle() throws {
+        let diagonalScratch = scratchPoints.map { CGPoint(x: $0.x, y: $0.y + $0.x * 0.5) }
+        let hit = stroke([CGPoint(x: 70, y: 60), CGPoint(x: 70, y: 110)])
+        // Inside the bounding rectangle, but well above the slanted gesture.
+        let corner = stroke([CGPoint(x: 130, y: 60), CGPoint(x: 131, y: 60)])
+        let result = try XCTUnwrap(ScribbleEraser.erasing(
+            in: PKDrawing(strokes: [hit, corner, stroke(diagonalScratch)]), newStrokesFrom: 2
+        ))
+        XCTAssertEqual(result.strokes.map { $0.path[0].location }, [corner.path[0].location])
+    }
+
+    func testVerticalScratchKeepsMarksOutsideItsHorizontalExtent() throws {
+        let verticalScratch = scratchPoints.map { CGPoint(x: $0.y, y: $0.x) }
+        let hit = stroke([CGPoint(x: 25, y: 60), CGPoint(x: 80, y: 60)])
+        let left = stroke([CGPoint(x: 20, y: 60), CGPoint(x: 20, y: 61)])
+        let right = stroke([CGPoint(x: 85, y: 60), CGPoint(x: 85, y: 61)])
+        let result = try XCTUnwrap(ScribbleEraser.erasing(
+            in: PKDrawing(strokes: [hit, left, right, stroke(verticalScratch)]), newStrokesFrom: 3
+        ))
+        XCTAssertEqual(result.strokes.map { $0.path[0].location }, [left, right].map { $0.path[0].location })
     }
 
     func testLassoRemembersTheLastModeAndDefaultsToFreeform() {

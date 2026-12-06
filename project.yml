@@ -45,6 +45,14 @@ targets:
             CFBundleTypeRole: Editor
             LSHandlerRank: Owner
             LSItemContentTypes: [com.betternotes.archive]
+          - CFBundleTypeName: PDF Document
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.adobe.pdf]
+          - CFBundleTypeName: Image
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.jpeg, public.png, public.heic, public.heif, public.tiff, com.compuserve.gif, com.microsoft.bmp, org.webmproject.webp]
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: com.betternotes.notebook-reference
             UTTypeDescription: BetterNotes Notebook Reference

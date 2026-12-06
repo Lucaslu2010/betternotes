@@ -26,6 +26,15 @@ deletes a notebook edited since the last sync. Design:
 
 Deadlines: **feature-complete 30 Sep 2026, App Store 31 Oct 2026.**
 
+## Repository
+
+The working repository is https://github.com/Lucaslu2010/betternotes (`origin`).
+Use it for future commits, branches, pull requests, pulls, and pushes. The original
+https://github.com/kenny-21342/betternotes remains `upstream` for reference.
+Continue feature work on `codex/ocr-notebook-improvements` unless requested otherwise.
+Never add or commit the local `IGNOREFORGIT_PADDLEOCR_*` test scripts; they contain
+private credentials.
+
 ## Project file
 
 `BetterNotes.xcodeproj` is **generated**, not hand-edited:
@@ -139,11 +148,11 @@ Notes (root) is initially selected, and users must tap Import to confirm it or a
 folder. Cancelling never creates a notebook. Only the sheet's onDismiss callback
 starts the chosen import, preventing presentation races with queued files.
 
-`project.yml` registers BetterNotes as the owner of the `.betternotes` UTI only;
-XcodeGen writes `BetterNotes/Info.plist`. PDFs and images are deliberately *not*
-registered, so BetterNotes does not appear as a handler for them system-wide; they
-import through the in-app file picker. `DocumentImporter.supportedTypes` is the
-list that picker accepts: PDF, BetterNotes backups, JPEG/PNG/HEIC/HEIF/
+`project.yml` registers BetterNotes as the owner of the `.betternotes` UTI and an
+alternate viewer for supported PDFs/images. XcodeGen writes `BetterNotes/Info.plist`.
+Both “Open in BetterNotes” from Files/other apps and the in-app file picker feed
+the same import queue and destination picker. Keep the document declarations in
+sync with `DocumentImporter.supportedTypes`: PDF, BetterNotes backups, JPEG/PNG/HEIC/HEIF/
 TIFF/GIF/BMP/WebP. Word, Excel, PowerPoint, and plain-text import are unsupported.
 `LibraryView.onOpenURL` queues incoming files, including repeated URLs, and opens
 the imported notebook. PDF and image imports keep source files unchanged and add
@@ -198,11 +207,12 @@ including when Draw with Finger is off.
 Successful autosaves stay silent; only failures show a save badge with Retry.
 Scribble to Erase is enabled by default and can be toggled in Settings > Input
 or the editor's More > Handwriting menu. `ScribbleEraser` looks for at least three
-substantial back-and-forth passes crossing existing strokes. It removes crossed
-ink and the scratch stroke in the settled-tool callback,
+substantial back-and-forth passes crossing or enclosing existing strokes. It removes
+crossed or enclosed ink and the scratch stroke in the settled-tool callback,
 so one undo restores the original ink. Blank-area scribbles remain ordinary ink.
-The hit area includes 12–18 points of padding; small detached strokes near a
-directly crossed character (such as a question-mark dot) are removed with it.
+The hit area follows the convex envelope of the gesture with only 3 page points
+of boundary tolerance. Detached marks are included only inside that envelope;
+nearby character bounds must not expand the erase region into adjacent lines.
 Synthetic ink and native-zoom regression checks live in `InkInteractionTests`.
 Cancel pending handwriting recognition when a stroke starts. Classify scratches
 before erasing them, then save the edit without scheduling OCR or question
