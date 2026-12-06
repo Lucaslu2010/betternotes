@@ -9783,6 +9783,38 @@
           }
         }
       }
+    },
+    "Erased 1 stroke" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已擦除 1 笔"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已擦除 1 筆"
+          }
+        }
+      }
+    },
+    "Erased %lld strokes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已擦除 %lld 笔"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已擦除 %lld 筆"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

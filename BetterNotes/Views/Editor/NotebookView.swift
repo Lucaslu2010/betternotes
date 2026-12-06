@@ -1525,7 +1525,7 @@ final class DeletionUndoBannerModel: ObservableObject {
     }
 }
 
-private struct UndoBanner: View {
+struct UndoBanner: View {
     let message: String
     var onUndo: () -> Void
 

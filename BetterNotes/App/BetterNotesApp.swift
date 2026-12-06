@@ -146,6 +146,19 @@ struct BetterNotesApp: App {
                 }
             } else {
                 startupError = nil
+                // UI tests that need a library longer than one screen ask for
+                // filler notebooks instead of creating each through the UI.
+                if isUITesting, let count = Self.argumentValue(after: "-ui-testing-seed-notebooks", in: arguments).flatMap(Int.init) {
+                    let context = opened.mainContext
+                    for number in 1...max(1, count) {
+                        let notebook = Notebook(title: String(format: "Seed %02d", number))
+                        context.insert(notebook)
+                        let page = Page(index: 0)
+                        page.notebook = notebook
+                        notebook.pages.append(page)
+                    }
+                    try? context.save()
+                }
             }
         } catch {
             // Recovery has no model dependencies. Do not try to open the broken

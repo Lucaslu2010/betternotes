@@ -453,6 +453,8 @@ struct PaperCanvas: UIViewRepresentable {
     var pageZoomScale: CGFloat = 1
     var onDrawingChange: ((Int) -> Void)?
     var onToolUseChange: ((Bool) -> Void)?
+    /// Called after a scratch-out removed ink: how many strokes went, and a closure that undoes it.
+    var onScribbleErased: ((Int, @escaping () -> Void) -> Void)?
     var onShapePreviewChange: ((PKDrawing?) -> Void)?
     var coordinatorHolder: CoordinatorHolder?
 
@@ -1064,8 +1066,10 @@ struct PaperCanvas: UIViewRepresentable {
         private func eraseScribbledInk(on canvas: PKCanvasView) -> Bool {
             guard parent.scribbleToErase, parent.tool == .pen || parent.tool == .pencil,
                   let drawing = ScribbleEraser.erasing(in: canvas.drawing, newStrokesFrom: strokeCountAtToolBegin) else { return false }
+            let erased = max(1, strokeCountAtToolBegin - drawing.strokes.count)
             performProgrammaticDrawingChange(on: canvas) { canvas.drawing = drawing }
             MemoryDiagnostics.record("scribble-erase applied")
+            parent.onScribbleErased?(erased) { [weak canvas] in canvas?.undoManager?.undo() }
             return true
         }
 
