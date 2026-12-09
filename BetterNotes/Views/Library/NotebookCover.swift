@@ -22,10 +22,16 @@ enum ColorLuminance {
 
 struct NotebookCover: View {
     let notebook: Notebook
+    @AppStorage(AppPreferenceKey.libraryCoverPreview) private var showsPagePreview = false
+    @State private var previewImage: UIImage?
+    private var previewRequest: CoverPreviewRenderer.Request? {
+        showsPagePreview ? CoverPreviewRenderer.request(for: notebook) : nil
+    }
 
     /// Determine whether cover text should be dark (for light backgrounds)
     /// or white (for dark backgrounds) based on luminance.
     private var textColor: Color {
+        if previewImage != nil { return .white }
         let colors: [Color] = [notebook.coverColor, notebook.coverColor2]
         let avgLuminance = colors.map { luminance(of: $0) }.reduce(0, +) / Double(colors.count)
         return avgLuminance > 0.6 ? .black : .white
@@ -47,6 +53,15 @@ struct NotebookCover: View {
         VStack(alignment: .leading, spacing: 14) {
             ZStack(alignment: .topLeading) {
                 coverBackground
+                if let previewImage {
+                    // The first page, with a scrim so the title stays readable.
+                    Image(uiImage: previewImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .clipped()
+                    LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: UnitPoint(x: 0.5, y: 0.4), endPoint: .bottom)
+                }
 
                 // Book spine
                 Rectangle()
@@ -92,6 +107,10 @@ struct NotebookCover: View {
             .aspectRatio(3.0/4.0, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .shadow(color: .black.opacity(0.18), radius: 8, x: 0, y: 6)
+            .task(id: previewRequest?.key) {
+                guard let request = previewRequest else { previewImage = nil; return }
+                previewImage = await CoverPreviewRenderer.image(for: request)
+            }
 
             HStack(spacing: 6) {
                 if notebook.isFavorite {

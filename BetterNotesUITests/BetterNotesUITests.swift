@@ -10,6 +10,7 @@ final class BetterNotesUITests: XCTestCase {
         fingerDrawingDisabledForPageSwipes = false
         app = XCUIApplication()
         app.launchArguments.append("-ui-testing")
+        app.launchArguments.append("-ui-testing-pin-page-controls")
         app.launchArguments.append(contentsOf: ["-ui-testing-store-id", UUID().uuidString])
         app.launch()
     }
@@ -147,6 +148,27 @@ final class BetterNotesUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Add Page"].exists)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Page 1 of'")).firstMatch.exists)
         attachScreenshot(named: "iPad Editor")
+    }
+
+    /// The page number is only on screen while pages are changing.
+    func testPageControlsAppearOnlyWhilePagesChange() {
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "-ui-testing-pin-page-controls" }
+        app.launch()
+        _ = openNotebook(named: uniqueTitle("Page Pill"))
+        let controls = app.descendants(matching: .any)["floating-page-controls"].firstMatch
+        XCTAssertTrue(NSPredicate(format: "isHittable == false").evaluate(with: controls) || !controls.isHittable,
+                      "page controls should be hidden while idle")
+
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["Insert Page"].tap()
+        app.buttons["Portrait Page"].tap()
+        let shown = NSPredicate(format: "isHittable == true")
+        expectation(for: shown, evaluatedWith: controls)
+        waitForExpectations(timeout: 3)
+        let hidden = NSPredicate(format: "isHittable == false")
+        expectation(for: hidden, evaluatedWith: controls)
+        waitForExpectations(timeout: 10)
     }
 
     func testPageControlsStayInBottomRightCornerInBothOrientations() {
@@ -486,6 +508,8 @@ final class BetterNotesUITests: XCTestCase {
     func testPencilProSettingsOfferEveryToolAndPersistChoice() {
         openToolbarMenu(named: "More")
         app.buttons["Settings"].tap()
+        // Settings opens on Language; the Pencil choice lives under Input.
+        app.descendants(matching: .any)["settings-section-input"].firstMatch.tap()
         let picker = app.buttons["pencil-double-tap-tool"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Apple Pencil Pro only.'")).firstMatch.exists)
@@ -497,6 +521,7 @@ final class BetterNotesUITests: XCTestCase {
         app.buttons["Done"].tap()
         openToolbarMenu(named: "More")
         app.buttons["Settings"].tap()
+        app.descendants(matching: .any)["settings-section-input"].firstMatch.tap()
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         XCTAssertTrue(picker.label.contains("Lasso") || (picker.value as? String)?.contains("Lasso") == true)
         // Restore the default after verifying persistence.
@@ -830,16 +855,19 @@ final class BetterNotesUITests: XCTestCase {
         createNotebook(named: physics)
         createNotebook(named: history)
 
-        // Put only the first notebook in a folder and give it a tag.
+        // Put only the first notebook in a folder and give it a tag. Notes shows
+        // only root items, so it moves out of the root list into the folder tile.
         organize(notebook: physics, folder: "Science", tags: "exam")
+        let folderTile = app.buttons["library-folder-tile-Science"]
+        XCTAssertTrue(folderTile.waitForExistence(timeout: 5), "The folder tile did not appear")
+        XCTAssertTrue(app.buttons[history].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons[physics].firstMatch.exists, "A notebook in a folder should leave the root list")
 
-        // The tag chip filters the grid down to the tagged notebook.
+        // The tag chip filters the root list down to the tagged items.
         let tagChip = app.buttons["library-tag-exam"]
         XCTAssertTrue(tagChip.waitForExistence(timeout: 5), "Tag chip did not appear")
         tagChip.tap()
-
-        XCTAssertTrue(app.buttons[physics].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons[history].firstMatch.exists, "Untagged notebook should be filtered out")
+        XCTAssertTrue(app.buttons[history].firstMatch.waitForNonExistence(timeout: 5), "Untagged notebook should be filtered out")
 
         // Clearing restores the full list.
         let clear = app.buttons["library-clear-filters"]
@@ -847,16 +875,10 @@ final class BetterNotesUITests: XCTestCase {
         clear.tap()
         XCTAssertTrue(app.buttons[history].firstMatch.waitForExistence(timeout: 5))
 
-        // On iPad the folder also appears in the sidebar and filters.
-        if app.frame.width >= 700 {
-            let folder = app.buttons["library-folder-Science"]
-            if folder.waitForExistence(timeout: 3) {
-                folder.tap()
-                XCTAssertTrue(app.buttons[physics].firstMatch.waitForExistence(timeout: 5))
-                XCTAssertFalse(app.buttons[history].firstMatch.exists, "Notebook outside the folder should be filtered out")
-                folder.tap()
-            }
-        }
+        // Opening the folder shows only what it holds.
+        folderTile.tap()
+        XCTAssertTrue(app.buttons[physics].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons[history].firstMatch.exists, "Notebook outside the folder should be filtered out")
     }
 
     func testNestedFolderFiltersIncludeChildNotebooks() {
@@ -866,15 +888,16 @@ final class BetterNotesUITests: XCTestCase {
         createNotebook(named: history)
         organize(notebook: algebra, folder: "School/Math", tags: "study")
 
-        let parent = app.buttons["library-folder-School"]
-        let child = app.buttons["library-folder-School/Math"]
+        // Opening a folder shows only its immediate children.
+        let parent = app.buttons["library-folder-tile-School"]
         XCTAssertTrue(parent.waitForExistence(timeout: 5))
-        XCTAssertTrue(child.exists)
         parent.tap()
-        XCTAssertTrue(app.buttons[algebra].firstMatch.waitForExistence(timeout: 5))
+        let child = app.buttons["library-folder-tile-School/Math"]
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons[algebra].firstMatch.exists, "A grandchild notebook should not appear in the parent")
         XCTAssertFalse(app.buttons[history].firstMatch.exists)
         child.tap()
-        XCTAssertTrue(app.buttons[algebra].firstMatch.exists)
+        XCTAssertTrue(app.buttons[algebra].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons[history].firstMatch.exists)
         attachScreenshot(named: "Nested Folders")
     }
@@ -953,6 +976,47 @@ final class BetterNotesUITests: XCTestCase {
         XCTAssertTrue(alert.waitForNonExistence(timeout: 4), "the prompt stayed after answering")
     }
 
+    func testVerticalRealRecordingShowsReachableStopAndSaves() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires the physical iPad microphone; synthetic playback is covered separately")
+        #else
+        defer { app.terminate() }
+        app.terminate()
+        app.launchArguments.append("-ui-testing-vertical-scroll")
+        app.launch()
+        openNotebook(named: uniqueTitle("Real Microphone Audit"))
+        app.buttons["Insert"].tap()
+        app.buttons["Recording"].firstMatch.tap()
+        let stop = app.buttons["Stop Recording"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "Recording started without reachable Stop controls")
+        XCTAssertTrue(stop.isHittable)
+        XCTAssertTrue(app.buttons["Cancel Recording"].isHittable)
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
+        #endif
+    }
+
+    func testRealRecordingCancelThenImmediateRestartKeepsControls() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires physical microphone and previously granted permission")
+        #else
+        defer { app.terminate() }
+        openNotebook(named: uniqueTitle("Recording Restart Audit"))
+        app.buttons["Insert"].tap()
+        app.buttons["Recording"].firstMatch.tap()
+        let cancel = app.buttons["Cancel Recording"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        cancel.tap()
+        app.buttons["Insert"].tap()
+        app.buttons["Recording"].firstMatch.tap()
+        let stop = app.buttons["Stop Recording"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "Old cancellation disrupted the replacement recording")
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
+        #endif
+    }
+
     /// Reported on a real iPad: a finger on a recording's play button was read
     /// as a touch on blank page, so the button did nothing. A finger that
     /// reaches the canvas (rather than the SwiftUI button) must still play.
@@ -979,16 +1043,17 @@ final class BetterNotesUITests: XCTestCase {
     func testEmptyFolderSurvivesRelaunch() {
         let name = uniqueTitle("Courses")
         app.buttons["library-add-folder"].tap()
-        let field = app.textFields["new-folder-name"]
+        // New Folder is an alert, so its field is reached through the alert.
+        let field = app.alerts.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        XCTAssertTrue(focus(field))
+        field.tap()
         field.typeText(name)
-        app.navigationBars["New Folder"].buttons["Create"].tap()
-        XCTAssertTrue(app.buttons["library-folder-\(name)"].waitForExistence(timeout: 5))
+        app.alerts.buttons["Create"].tap()
+        XCTAssertTrue(app.buttons["library-folder-tile-\(name)"].waitForExistence(timeout: 5))
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.buttons["library-folder-\(name)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["library-folder-tile-\(name)"].waitForExistence(timeout: 5))
     }
 
     /// Sets a folder and tags on a notebook through its Rename sheet.
@@ -1005,6 +1070,11 @@ final class BetterNotesUITests: XCTestCase {
         XCTAssertTrue(folderField.waitForExistence(timeout: 5))
         XCTAssertTrue(focus(folderField), "the folder field never took keyboard focus")
         folderField.typeText(folder)
+        // The simulator keyboard sometimes drops the last character of the first
+        // field typed; top it up so the tests do not depend on that.
+        if let typed = folderField.value as? String, typed.count < folder.count, folder.hasPrefix(typed) {
+            folderField.typeText(String(folder.dropFirst(typed.count)))
+        }
 
         let tagsField = app.textFields["Tags, separated by commas"]
         XCTAssertTrue(tagsField.waitForExistence(timeout: 3))
@@ -1058,6 +1128,243 @@ final class BetterNotesUITests: XCTestCase {
 
     @discardableResult
     // MARK: - Handwriting
+
+    /// Tapping a selection used to clear it, so its menu could not be reached
+    /// by tapping. A tap now shows or hides the menu and leaves the selection.
+    func testTappingASelectionTogglesItsMenuInsteadOfClearingIt() {
+        openNotebook(named: uniqueTitle("Selection Menu"))
+
+        app.buttons["Pen"].tap()
+        drawStroke(from: CGVector(dx: 0.30, dy: 0.26), to: CGVector(dx: 0.64, dy: 0.30))
+        drawStroke(from: CGVector(dx: 0.30, dy: 0.36), to: CGVector(dx: 0.64, dy: 0.40))
+
+        app.buttons["Lasso"].tap()
+        let canvas = app.scrollViews["page-canvas"]
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.18))
+            .press(
+                forDuration: 0.2,
+                thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.50)),
+                withVelocity: .slow,
+                thenHoldForDuration: 0.2
+            )
+
+        let bar = app.descendants(matching: .any)["selection-context-bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "the lasso did not select the hand-drawn strokes")
+        let outline = app.descendants(matching: .any)["selection-outline"]
+        XCTAssertTrue(outline.waitForExistence(timeout: 3))
+
+        outline.tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 3), "tapping the selection did not hide its menu")
+        XCTAssertTrue(outline.exists, "tapping the selection cleared it")
+
+        outline.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 3), "tapping the selection again did not bring its menu back")
+        XCTAssertTrue(bar.descendants(matching: .button)["Duplicate"].firstMatch.isHittable)
+    }
+
+    /// The library can switch to compact rows, remembers the choice, and Select
+    /// acts on several notebooks at once.
+    func testLibraryListLayoutAndBulkSelectTrash() {
+        let first = uniqueTitle("Bulk A")
+        let second = uniqueTitle("Bulk B")
+        createNotebook(named: first)
+        createNotebook(named: second)
+        let firstItem = app.buttons[first].firstMatch
+        XCTAssertTrue(firstItem.waitForExistence(timeout: 8))
+        // The layout is a saved preference, so start from a known one.
+        app.buttons["library-sort-view"].tap()
+        app.buttons["Grid"].tap()
+        XCTAssertTrue(firstItem.waitForExistence(timeout: 5))
+        let gridHeight = firstItem.frame.height
+
+        app.buttons["library-sort-view"].tap()
+        app.buttons["List"].tap()
+        XCTAssertTrue(firstItem.waitForExistence(timeout: 5))
+        XCTAssertLessThan(firstItem.frame.height, min(gridHeight, 120), "list rows should be much shorter than grid covers")
+
+        app.terminate()
+        app.launch()
+        let afterRelaunch = app.buttons[first].firstMatch
+        XCTAssertTrue(afterRelaunch.waitForExistence(timeout: 8))
+        XCTAssertLessThan(afterRelaunch.frame.height, 120, "the list layout was not remembered")
+
+        app.buttons["library-select"].tap()
+        app.buttons[first].firstMatch.tap()
+        app.buttons[second].firstMatch.tap()
+        app.buttons["library-bulk-trash"].tap()
+        let confirm = app.buttons["Move to Trash"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+        confirm.tap()
+        XCTAssertTrue(app.buttons[first].firstMatch.waitForNonExistence(timeout: 5), "bulk trash left the first notebook")
+        XCTAssertTrue(app.buttons[second].firstMatch.waitForNonExistence(timeout: 5), "bulk trash left the second notebook")
+    }
+
+    /// Folders are selected and trashed with the same Select mode as notebooks.
+    func testSelectModeCanTrashAFolderAndANotebookTogether() {
+        let name = uniqueTitle("Bulk Folder")
+        let title = uniqueTitle("Bulk Note")
+        createNotebook(named: title)
+        app.buttons["library-add-folder"].tap()
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.tap()
+        field.typeText(name)
+        app.alerts.buttons["Create"].tap()
+        let tile = app.buttons["library-folder-tile-\(name)"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 4))
+
+        app.buttons["library-select"].tap()
+        app.descendants(matching: .any)["library-folder-select-\(name)"].firstMatch.tap()
+        app.buttons[title].firstMatch.tap()
+        app.buttons["library-bulk-trash"].tap()
+        let confirm = app.buttons["Move to Trash"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+        confirm.tap()
+        XCTAssertTrue(tile.waitForNonExistence(timeout: 5), "bulk trash left the folder")
+        XCTAssertTrue(app.buttons[title].firstMatch.waitForNonExistence(timeout: 5), "bulk trash left the notebook")
+    }
+
+    /// Press, hold and drag across notebooks selects them all in one gesture.
+    func testLibraryDragSelectsSeveralNotebooks() {
+        let first = uniqueTitle("Drag A")
+        let second = uniqueTitle("Drag B")
+        createNotebook(named: first)
+        createNotebook(named: second)
+        let a = app.buttons[first].firstMatch
+        let b = app.buttons[second].firstMatch
+        XCTAssertTrue(a.waitForExistence(timeout: 8))
+        XCTAssertTrue(b.waitForExistence(timeout: 8))
+
+        app.buttons["library-select"].tap()
+        a.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.5,
+                   thenDragTo: b.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 0.2)
+
+        app.buttons["library-bulk-trash"].tap()
+        let confirm = app.buttons["Move to Trash"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+        confirm.tap()
+        XCTAssertTrue(a.waitForNonExistence(timeout: 5), "the drag did not select the first notebook")
+        XCTAssertTrue(b.waitForNonExistence(timeout: 5), "the drag did not select the second notebook")
+    }
+
+    /// Holding the drag at the bottom edge scrolls the library and keeps
+    /// selecting, and what was selected before it scrolled away stays selected.
+    func testDragSelectAutoScrollsToNotebooksBelowTheScreen() {
+        app.terminate()
+        app.launchArguments.append(contentsOf: ["-ui-testing-seed-notebooks", "40"])
+        app.launch()
+        let seeds = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Seed '"))
+        XCTAssertTrue(seeds.firstMatch.waitForExistence(timeout: 10))
+        app.buttons["library-select"].tap()
+
+        func labels(selectedOnly: Bool = false) -> Set<String> {
+            let query = selectedOnly
+                ? app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Seed ' AND isSelected == true"))
+                : seeds
+            return Set(query.allElementsBoundByIndex.map(\.label))
+        }
+        let visibleAtStart = labels()
+        let start = seeds.firstMatch
+        let startLabel = start.label
+        XCTAssertGreaterThan(visibleAtStart.count, 0)
+
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.5,
+                   thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: start.frame.midX / app.frame.width, dy: 0.985)),
+                   withVelocity: .slow, thenHoldForDuration: 2.5)
+
+        let reached = labels(selectedOnly: true).subtracting(visibleAtStart)
+        XCTAssertFalse(reached.isEmpty, "holding at the bottom edge never scrolled to new notebooks; selected \(labels(selectedOnly: true).sorted()), visible at start \(visibleAtStart.sorted())")
+
+        let first = app.buttons[startLabel].firstMatch
+        var swipes = 0
+        while !first.exists && swipes < 30 { app.swipeDown(velocity: .fast); swipes += 1 }
+        XCTAssertTrue(first.waitForExistence(timeout: 5), "never scrolled back to \(startLabel)")
+        XCTAssertTrue(first.isSelected, "the notebook the drag began on lost its selection while scrolling")
+    }
+
+    /// Duplicate, Copy/Paste and Delete in the selection menu must act on the
+    /// ink, not just dismiss the selection. Each effect is proved by lassoing
+    /// the same area again and seeing whether anything is left to select.
+    func testSelectionMenuDuplicateCopyPasteAndDeleteChangeTheInk() {
+        openNotebook(named: uniqueTitle("Selection Actions"))
+
+        app.buttons["Pen"].tap()
+        drawStroke(from: CGVector(dx: 0.30, dy: 0.26), to: CGVector(dx: 0.64, dy: 0.30))
+        drawStroke(from: CGVector(dx: 0.30, dy: 0.36), to: CGVector(dx: 0.64, dy: 0.40))
+
+        let canvas = app.scrollViews["page-canvas"]
+        let bar = app.descendants(matching: .any)["selection-context-bar"]
+        func lassoAll() {
+            app.buttons["Lasso"].tap()
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.18))
+                .press(
+                    forDuration: 0.2,
+                    thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.50)),
+                    withVelocity: .slow,
+                    thenHoldForDuration: 0.2
+                )
+        }
+        func tapBar(_ name: String) {
+            let button = bar.descendants(matching: .button)[name].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 3), "\(name) is missing from the selection menu")
+            button.tap()
+        }
+
+        lassoAll()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "the lasso did not select the hand-drawn strokes")
+
+        // Duplicate selects the copy; deleting that copy must leave the originals.
+        tapBar("Duplicate")
+        XCTAssertTrue(bar.waitForExistence(timeout: 3), "Duplicate dropped the selection")
+        tapBar("Delete")
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 3), "Delete left the menu on screen")
+        lassoAll()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "Duplicate/Delete removed the original ink")
+
+        // Copy then Paste adds a selected copy; deleting it again leaves the originals.
+        tapBar("Copy")
+        tapBar("Paste")
+        XCTAssertTrue(bar.waitForExistence(timeout: 3), "Paste did not select the pasted ink")
+        tapBar("Delete")
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 3))
+        lassoAll()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "Copy/Paste/Delete removed the original ink")
+
+        // Finally delete the originals; nothing remains to select.
+        tapBar("Delete")
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 3))
+        lassoAll()
+        XCTAssertFalse(bar.waitForExistence(timeout: 3), "Delete did not remove the ink")
+    }
+
+    /// Single-page mode adds a page by pulling it aside; the continuous
+    /// vertical notebook does the same by pulling up past its last page.
+    func testPullingPastTheLastPageInVerticalScrollAddsAPage() {
+        app.terminate()
+        app.launchArguments.append("-ui-testing-vertical-scroll")
+        app.launch()
+        openNotebook(named: uniqueTitle("Vertical Pull"))
+
+        // One finger scrolls only when finger drawing is off.
+        openToolbarMenu(named: "More")
+        app.buttons["Draw with Finger"].tap()
+
+        let canvas = app.scrollViews["notebook-canvas"]
+        for _ in 0..<3 { canvas.swipeUp() }
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+            .press(
+                forDuration: 0.1,
+                thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)),
+                withVelocity: .slow,
+                thenHoldForDuration: 0
+            )
+
+        let twoPages = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Page 2 of 2'")).firstMatch
+        XCTAssertTrue(twoPages.waitForExistence(timeout: 5), "pulling past the last page did not add one")
+    }
 
     func testLassoSelectsInkOnFirstTapInBothModes() {
         checkFirstTapLasso(vertical: false)

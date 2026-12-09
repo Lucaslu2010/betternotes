@@ -173,6 +173,10 @@ struct NotebookView: View {
     @State private var pageZoomRatio: CGFloat = 1
     @State private var pageZoomCommand: PageZoomCommand?
     @State private var verticalVisibleRect: CGRect = .zero
+    /// Points the vertical notebook is dragged past its last page.
+    @State private var verticalAddPagePull: CGFloat = 0
+    /// Recording controls for the vertical notebook, drawn in its viewport.
+    @StateObject private var recordingHUD = RecordingHUDModel()
     @State private var verticalScrollCommand: PageScrollCommand?
     @State private var verticalPagePanRequirements: [PersistentIdentifier: Bool] = [:]
     @State private var editorCanUndo = false
@@ -187,15 +191,22 @@ struct NotebookView: View {
     @GestureState private var isDraggingToolbar = false
     @StateObject private var toolSettings = ToolSettings()
     @StateObject private var deletionBanner = DeletionUndoBannerModel()
+    @State private var pageControlsVisible = false
+    @State private var pageControlsHideTask: Task<Void, Never>?
     private let onOpenAssistantSource: (UUID, UUID?) -> Void
+    /// The workspace's notebook tabs. When present, Assistant and More sit at
+    /// the end of this bar, apart from the tabs, instead of floating over the page.
+    private let tabStrip: AnyView?
 
     init(
         notebook: Notebook,
         editorState: EditorActionState,
+        tabStrip: AnyView? = nil,
         onOpenAssistantSource: @escaping (UUID, UUID?) -> Void = { _, _ in }
     ) {
         self.notebook = notebook
         self.editorState = editorState
+        self.tabStrip = tabStrip
         self.onOpenAssistantSource = onOpenAssistantSource
     }
 
@@ -209,6 +220,26 @@ struct NotebookView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let tabStrip {
+                HStack(spacing: 0) {
+                    tabStrip
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.25))
+                        .frame(width: 1, height: 26)
+                        .padding(.horizontal, 10)
+                    editorTopActions(inBar: true)
+                        .padding(.trailing, 12)
+                }
+                .frame(height: 56)
+                .background(.bar)
+                .overlay(alignment: .bottom) { Divider() }
+            }
+            editorBody
+        }
+    }
+
+    private var editorBody: some View {
         ZStack {
             if sortedPages.isEmpty {
                 ContentUnavailableView(
@@ -219,6 +250,19 @@ struct NotebookView: View {
             } else if !sortedPages.isEmpty {
                 if scrollMode == .verticalScroll {
                     verticalScrollContent
+                        .overlay(alignment: .bottomLeading) {
+                            RecordingHUDView(model: recordingHUD)
+                                .padding(.leading, 16)
+                                .padding(.bottom, 84)
+                        }
+                        .overlay(alignment: .bottom) {
+                            if verticalAddPagePull > 0 {
+                                VerticalAddPageIndicator(
+                                    progress: verticalAddPagePull / Self.verticalAddPageThreshold,
+                                    revealedHeight: verticalAddPagePull
+                                )
+                            }
+                        }
                 } else {
                     let currentPage = sortedPages[safePageIndex]
                     PageEditorView(
@@ -294,13 +338,20 @@ struct NotebookView: View {
                 .zIndex(100)
             }
 
-            editorTopActions
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.top, 10)
-                .padding(.trailing, 16)
-                .zIndex(110)
+            if tabStrip == nil {
+                editorTopActions(inBar: false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, 10)
+                    .padding(.trailing, 16)
+                    .zIndex(110)
+            }
 
             editorPageBar
+                .opacity(pageControlsShown ? 1 : 0)
+                .allowsHitTesting(pageControlsShown)
+                .animation(.easeInOut(duration: 0.25), value: pageControlsShown)
+                .onChange(of: editorState.currentPageIndex) { _, _ in revealPageControls() }
+                .onChange(of: sortedPages.count) { _, _ in revealPageControls() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding(.trailing, 18)
                 .padding(.bottom, 4)
@@ -433,6 +484,8 @@ struct NotebookView: View {
             panRequiresTwoFingers: !isReadOnly && (allowsFingerDrawing || editorTool == .lasso || verticalPagePanRequirements.values.contains(true)),
             continuousScrolling: true,
             zoomReferenceSize: sortedPages[safePageIndex].pageOrientation.size,
+            canPullToAddPage: !isReadOnly,
+            onPullToAddPage: handleVerticalAddPagePull,
             zoomCommand: $pageZoomCommand,
             zoomScale: $pageZoomScale,
             zoomRatio: $pageZoomRatio,
@@ -468,6 +521,7 @@ struct NotebookView: View {
                         // view; the shared ZoomablePageView above drives
                         // pageZoomScale for every page at once.
                         managesOwnZoom: false,
+                        recordingHUD: recordingHUD,
                         externalVisiblePageCenter: layout.visibleCenter(for: index, viewport: verticalVisibleRect),
                         onPageInteraction: { editorState.currentPageIndex = index },
                         onPanRequirementChange: { required in
@@ -577,19 +631,54 @@ struct NotebookView: View {
         .accessibilityIdentifier("floating-page-controls")
     }
 
-    private var editorTopActions: some View {
-        HStack(spacing: 2) {
-            if assistantEnabled {
-                Button {
-                    editorState.isAssistantPresented = true
-                } label: {
-                    Image(systemName: "sparkles")
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Assistant")
-                .accessibilityIdentifier("editor-assistant")
-            }
+    private var pageControlsShown: Bool {
+        pageControlsVisible || ProcessInfo.processInfo.arguments.contains("-ui-testing-pin-page-controls")
+    }
 
+    /// The page number and arrows appear while pages are changing, then fade.
+    private func revealPageControls() {
+        pageControlsVisible = true
+        pageControlsHideTask?.cancel()
+        pageControlsHideTask = Task { @MainActor in
+            // UI tests need time between their taps, so they get a longer window.
+            try? await Task.sleep(for: .seconds(ProcessInfo.processInfo.arguments.contains("-ui-testing") ? 6 : 1.8))
+            guard !Task.isCancelled else { return }
+            pageControlsVisible = false
+        }
+    }
+
+    @ViewBuilder
+    private func editorTopActions(inBar: Bool) -> some View {
+        if inBar {
+            HStack(spacing: 2) {
+                assistantButton
+                editorMoreMenu.frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 4)
+            .background(Color.accentColor.opacity(0.12), in: Capsule())
+        } else {
+            floatingTopActions
+        }
+    }
+
+    @ViewBuilder
+    private var assistantButton: some View {
+        if assistantEnabled {
+            Button {
+                editorState.isAssistantPresented = true
+            } label: {
+                Image(systemName: "sparkles")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Assistant")
+            .accessibilityIdentifier("editor-assistant")
+        }
+    }
+
+    private var floatingTopActions: some View {
+        HStack(spacing: 2) {
+            assistantButton
             editorMoreMenu
                 .frame(width: 44, height: 44)
         }
@@ -627,6 +716,9 @@ struct NotebookView: View {
                     }
                 }
                 .disabled(isReadOnly)
+                Button("Page Overview", systemImage: "square.grid.2x2") {
+                    editorState.presentedPanel = .overview
+                }
                 Button("Page Info", systemImage: "info.circle") {
                     editorState.presentedPanel = .pageInfo
                 }
@@ -865,6 +957,28 @@ struct NotebookView: View {
             } else {
                 nextPage()
             }
+        }
+    }
+
+    // MARK: - Pull past the last page (vertical scroll)
+
+    private static let verticalAddPageThreshold: CGFloat = 100
+    private static let verticalAddPageMinimumFlickDistance: CGFloat = 40
+
+    private func handleVerticalAddPagePull(_ event: PageEdgePull) {
+        guard !isReadOnly else { return }
+        switch event {
+        case .changed(let distance):
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { verticalAddPagePull = distance }
+        case .ended(let distance, let flick):
+            let commits = distance >= Self.verticalAddPageThreshold
+                || (flick && distance >= Self.verticalAddPageMinimumFlickDistance)
+            withAnimation(.easeOut(duration: 0.2)) { verticalAddPagePull = 0 }
+            if commits { addNewPage() }
+        case .cancelled:
+            withAnimation(.easeOut(duration: 0.2)) { verticalAddPagePull = 0 }
         }
     }
 
@@ -1411,7 +1525,7 @@ final class DeletionUndoBannerModel: ObservableObject {
     }
 }
 
-private struct UndoBanner: View {
+struct UndoBanner: View {
     let message: String
     var onUndo: () -> Void
 
@@ -1914,5 +2028,42 @@ private struct ThumbnailElement: View {
             }
         }
         .frame(width: element.width * scale, height: element.height * scale)
+    }
+}
+
+/// Shown in the strip uncovered when the vertical notebook is pulled past its
+/// last page: a ring that fills toward the threshold, and what releasing does.
+private struct VerticalAddPageIndicator: View {
+    let progress: CGFloat
+    let revealedHeight: CGFloat
+
+    var body: some View {
+        let ready = progress >= 1
+        let tint: Color = ready ? .green : .blue
+        let caption = AppLocalization.text(ready ? "Release to Add Page" : "Pull to Add Page")
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: min(max(progress, 0), 1))
+                    .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Image(systemName: ready ? "doc.badge.plus" : "arrow.up")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 30, height: 30)
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: max(revealedHeight, 0))
+        .opacity(min(1, revealedHeight / 40))
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("pull-to-add-page")
+        .accessibilityLabel(caption)
     }
 }

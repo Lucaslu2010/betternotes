@@ -7,6 +7,11 @@ import QuartzCore
 final class PencilInputCanvasView: PKCanvasView {
     private let memoryActivity = MemoryDiagnostics.begin("canvas")
     var elementInteractionRects: [CGRect] = []
+    /// Controls drawn above the canvas (the selection menu). A touch inside
+    /// one belongs to the control whatever its type: unlike an element beneath
+    /// the canvas, a control has nothing to gain from PencilKit seeing it, and
+    /// a touch with no reported type would otherwise draw or clear a selection.
+    var controlInteractionRects: [CGRect] = []
     var fingerDrawingAllowed = false
 
     func pagePoint(from point: CGPoint) -> CGPoint {
@@ -29,6 +34,8 @@ final class PencilInputCanvasView: PKCanvasView {
         guard event?.type == .touches else {
             return super.hitTest(point, with: event)
         }
+        let controlPoint = pagePoint(from: point)
+        if controlInteractionRects.contains(where: { $0.contains(controlPoint) }) { return nil }
 
         // Apple Pencil always belongs to PencilKit, including over images.
         // Only a *known finger* passes through to an element. During some
@@ -44,6 +51,14 @@ final class PencilInputCanvasView: PKCanvasView {
             && ProcessInfo.processInfo.arguments.contains("-ui-testing")
         let isFingerTouch = !forceCanvasFinger
             && (simulatedFinger || (!touches.isEmpty && touches.allSatisfy { $0.type == .direct }))
+        #if DEBUG
+        // Which kinds of touch reach the canvas, and where, so a tap that
+        // seems to have missed a control can be matched to what happened.
+        if touches.isEmpty || touches.contains(where: { $0.phase == .began }) {
+            let kinds = touches.map { String($0.type.rawValue) }.joined(separator: ",")
+            InkJournal.record("hit.canvas", "touchTypes=[\(kinds)] point=\(Int(point.x)),\(Int(point.y)) finger=\(isFingerTouch)")
+        }
+        #endif
         if isFingerTouch {
             // `point` is in canvas-local viewport coordinates; element rects
             // are page coordinates, so convert before comparing.
@@ -424,6 +439,7 @@ struct PaperCanvas: UIViewRepresentable {
     let isReadOnly: Bool
     let allowsFingerDrawing: Bool
     let elementInteractionRects: [CGRect]
+    var controlInteractionRects: [CGRect] = []
     var canBeginFingerElementDrag: (CGPoint) -> Bool = { _ in false }
     var onFingerElementDrag: (FingerElementDragEvent) -> Void = { _ in }
     /// A short Apple Pencil tap that lands on a tappable element (tape) acts
@@ -437,6 +453,8 @@ struct PaperCanvas: UIViewRepresentable {
     var pageZoomScale: CGFloat = 1
     var onDrawingChange: ((Int) -> Void)?
     var onToolUseChange: ((Bool) -> Void)?
+    /// Called after a scratch-out removed ink: how many strokes went, and a closure that undoes it.
+    var onScribbleErased: ((Int, @escaping () -> Void) -> Void)?
     var onShapePreviewChange: ((PKDrawing?) -> Void)?
     var coordinatorHolder: CoordinatorHolder?
 
@@ -457,6 +475,7 @@ struct PaperCanvas: UIViewRepresentable {
         c.drawingPolicy = allowsFingerDrawing ? .anyInput : .pencilOnly
         if let interactiveCanvas = c as? PencilInputCanvasView {
             interactiveCanvas.elementInteractionRects = elementInteractionRects
+            interactiveCanvas.controlInteractionRects = controlInteractionRects
             interactiveCanvas.fingerDrawingAllowed = allowsFingerDrawing
         }
         c.backgroundColor = .clear
@@ -512,6 +531,7 @@ struct PaperCanvas: UIViewRepresentable {
         uiView.drawingPolicy = allowsFingerDrawing ? .anyInput : .pencilOnly
         if let interactiveCanvas = uiView as? PencilInputCanvasView {
             interactiveCanvas.elementInteractionRects = elementInteractionRects
+            interactiveCanvas.controlInteractionRects = controlInteractionRects
             interactiveCanvas.fingerDrawingAllowed = allowsFingerDrawing
         }
         uiView.isUserInteractionEnabled = context.coordinator.canvasAcceptsInput
@@ -717,6 +737,10 @@ struct PaperCanvas: UIViewRepresentable {
             let count = canvasView.drawing.strokes.count
 
             if isApplyingProgrammaticDrawing {
+                // The baseline captured at the last touch-down is no longer the
+                // settled drawing.
+                awaitingResurrectionCheck = false
+                InkJournal.record("canvas.programmatic", strokes: count, "notified=\(!suppressesProgrammaticDrawingNotification)")
                 lastStrokeCount = count
                 if !suppressesProgrammaticDrawingNotification {
                     parent.onDrawingChange?(count)
@@ -726,7 +750,10 @@ struct PaperCanvas: UIViewRepresentable {
 
             // A Pencil tap on tape is not ink: drop the dot PencilKit publishes
             // for it before the editor hears about it.
-            if removeTapDotIfPublished(on: canvasView) { return }
+            if removeTapDotIfPublished(on: canvasView) {
+                InkJournal.record("canvas.tap-dot-removed", strokes: canvasView.drawing.strokes.count)
+                return
+            }
 
             // PencilKit can spontaneously republish strokes it had already
             // dropped -- from an undo, a redo, or an erase -- the instant a
@@ -759,10 +786,18 @@ struct PaperCanvas: UIViewRepresentable {
             // instead stays keyed to "have we seen the first drawing-change
             // callback since this stroke began," independent of whether the
             // touch itself has already lifted.
+            //
+            // The check stays armed for every callback of the stroke, not just
+            // the first: a stale publication can follow an ordinary one (the
+            // first callback reports the genuine drawing, a later one the
+            // erased strokes again). A genuine stroke never raises the count
+            // by more than one, so keeping it armed cannot reject real ink. It
+            // is re-armed with a fresh baseline at the next touch-down and
+            // disarmed when the app replaces the drawing itself.
             if awaitingResurrectionCheck {
-                awaitingResurrectionCheck = false
                 let baselineCount = settledDrawingAtToolBegin.strokes.count
                 if count > baselineCount + 1, let newest = canvasView.drawing.strokes.last {
+                    InkJournal.record("canvas.resurrection-trimmed", strokes: baselineCount + 1, "published=\(count) baseline=\(baselineCount)")
                     let corrected = PKDrawing(strokes: settledDrawingAtToolBegin.strokes + [newest])
                     canvasView.drawing = corrected
                     return
@@ -805,6 +840,7 @@ struct PaperCanvas: UIViewRepresentable {
             let isNonInkTool = parent.tool.inkType == nil
 
             if isNonInkTool || count < lastStrokeCount {
+                InkJournal.record("canvas.erase-or-non-ink", strokes: count, "was=\(lastStrokeCount) nonInkTool=\(isNonInkTool)")
                 if count < lastStrokeCount {
                     committedShapePreview = nil
                     shapeCommitClearTimer?.invalidate()
@@ -822,6 +858,7 @@ struct PaperCanvas: UIViewRepresentable {
                 return
             }
 
+            InkJournal.record("canvas.change", strokes: count, "was=\(lastStrokeCount)")
             parent.onDrawingChange?(count)
             lastStrokeCount = count
         }
@@ -1029,8 +1066,10 @@ struct PaperCanvas: UIViewRepresentable {
         private func eraseScribbledInk(on canvas: PKCanvasView) -> Bool {
             guard parent.scribbleToErase, parent.tool == .pen || parent.tool == .pencil,
                   let drawing = ScribbleEraser.erasing(in: canvas.drawing, newStrokesFrom: strokeCountAtToolBegin) else { return false }
+            let erased = max(1, strokeCountAtToolBegin - drawing.strokes.count)
             performProgrammaticDrawingChange(on: canvas) { canvas.drawing = drawing }
             MemoryDiagnostics.record("scribble-erase applied")
+            parent.onScribbleErased?(erased) { [weak canvas] in canvas?.undoManager?.undo() }
             return true
         }
 

@@ -225,11 +225,29 @@ struct LibraryView: View {
     @State private var indexingTotal = 0
     @State private var indexingCompleted = 0
     @AppStorage(AppPreferenceKey.librarySort) private var librarySort = LibrarySort.modified.rawValue
+    @AppStorage(AppPreferenceKey.libraryLayout) private var libraryLayoutRaw = LibraryLayout.grid.rawValue
+    @AppStorage(AppPreferenceKey.libraryCoverPreview) private var coverPreview = false
+    @AppStorage(AppPreferenceKey.recentSearches) private var recentSearches = ""
+    @State private var isSelecting = false
+    @State private var selection: Set<LibraryItemKey> = []
+    @State private var itemFrames: [LibraryItemKey: CGRect] = [:]
+    @State private var dragSelectBase: Set<LibraryItemKey>?
+    @State private var dragSelectAdds = true
+    @State private var isDragSelecting = false
+    @State private var dragStart = CGPoint.zero
+    @State private var dragFingerX: CGFloat = 0
+    @State private var dragViewportY: CGFloat = 0
+    @State private var dragContentBias: CGFloat = 0
+    @State private var dragFrameCache: [LibraryItemKey: CGRect] = [:]
+    @State private var autoScrollTask: Task<Void, Never>?
+    @State private var scrollBox = ScrollViewBox()
+    @State private var movingSelection = false
+    @State private var confirmingBulkTrash = false
     @AppStorage(AppPreferenceKey.libraryFolderPaths) private var storedFolderPaths = "[]"
     @AppStorage(AppPreferenceKey.searchAnswersEnabled) private var searchAnswersEnabled = true
 
     private let columns = [
-        GridItem(.adaptive(minimum: 200), spacing: 24, alignment: .top)
+        GridItem(.adaptive(minimum: 150), spacing: 20, alignment: .top)
     ]
 
     private var sectionNotebooks: [Notebook] {
@@ -355,9 +373,11 @@ struct LibraryView: View {
             if horizontalSizeClass == .regular {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     librarySidebar
-                        .toolbar(removing: isNotebookOpen ? .sidebarToggle : nil)
+                        .toolbar(removing: .sidebarToggle)
                 } detail: {
+                    // The library's own toggle (leading toolbar) replaces the system one.
                     libraryNavigation
+                        .toolbar(removing: .sidebarToggle)
                 }
                 .navigationSplitViewStyle(.balanced)
             } else {
@@ -416,51 +436,35 @@ struct LibraryView: View {
                 }
             } else {
                 ScrollView {
+                    VStack(spacing: 0) {
                     tagFilterBar
-                    LazyVGrid(columns: columns, spacing: 28) {
-                        ForEach(visibleFolders) { folder in
-                            folderTile(folder)
+                    if !visibleFolders.isEmpty {
+                        LazyVGrid(columns: folderColumns, spacing: 12) {
+                            ForEach(visibleFolders) { folder in folderTile(folder).selectionFrame(.folder(folder.path), enabled: isSelecting) }
                         }
-                        ForEach(sectionNotebooks) { notebook in
-                            VStack(spacing: 0) {
-                                NavigationLink(value: NotebookDestination(notebookID: notebook.stableID)) {
-                                    NotebookCover(notebook: notebook)
-                                }
-                                .buttonStyle(NotebookLiftButtonStyle())
-                                .disabled(librarySection == .trash)
-                                .draggable(NotebookDragPayload(notebookID: notebook.stableID)) {
-                                    NotebookCover(notebook: notebook)
-                                        .frame(width: 200)
-                                        .rotationEffect(.degrees(-2))
-                                        .shadow(color: .black.opacity(0.2), radius: 16, y: 10)
-                                }
-                                .accessibilityIdentifier("library-notebook-\(notebook.stableID)")
-
-                                if librarySection == .trash, let trashedAt = notebook.trashedAt {
-                                    Text(TrashRetention.deletedLabel(trashedAt))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    Text("Removed in \(TrashRetention.daysRemaining(trashedAt)) days")
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
-                                }
-
-                                Menu {
-                                    notebookActions(for: notebook)
-                                } label: {
-                                    Image(systemName: "ellipsis.circle")
-                                        .font(.title3)
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 44, height: 44)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("More actions for \(notebook.title)")
-                            }
-                            .transition(.scale(scale: 0.7).combined(with: .opacity))
-                        }
+                        .padding(.horizontal, 28)
+                        .padding(.top, 20)
                     }
-                    .padding(28)
+                    if libraryLayout == .list {
+                        LazyVStack(spacing: 8) {
+                            ForEach(sectionNotebooks) { notebook in notebookRow(notebook).selectionFrame(.notebook(notebook.stableID), enabled: isSelecting) }
+                        }
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 20)
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 24) {
+                            ForEach(sectionNotebooks) { notebook in notebookCell(notebook).selectionFrame(.notebook(notebook.stableID), enabled: isSelecting) }
+                        }
+                        .padding(28)
+                    }
+                    }
+                    .coordinateSpace(name: LibraryDragSelect.space)
+                    .background(LibraryDragSelectRecognizer(
+                        box: scrollBox, isEnabled: isSelecting,
+                        onBegan: { beginDragSelect(at: $0, inScroll: $1) }, onMoved: { moveDragSelect(to: $0, inScroll: $1) }, onEnded: { finishDragSelect() }))
+                    .onPreferenceChange(NotebookFramesKey.self) { itemFrames = $0 }
                 }
+                .scrollDisabled(isDragSelecting)
             }
             }
         }
@@ -468,26 +472,288 @@ struct LibraryView: View {
         .animation(.easeInOut(duration: 0.2), value: selectedFolder)
     }
 
-    private func folderTile(_ folder: NotebookFolder) -> some View {
+    private var libraryLayout: LibraryLayout { LibraryLayout(rawValue: libraryLayoutRaw) ?? .grid }
+    private let folderColumns = [GridItem(.adaptive(minimum: 190), spacing: 12, alignment: .top)]
+    private var canSelect: Bool { librarySection == .notes || librarySection == .favorites || librarySection == .archive }
+
+    private var selectedNotebookIDs: Set<UUID> {
+        Set(selection.compactMap { if case .notebook(let id) = $0 { id } else { nil } })
+    }
+    private var selectedFolderPaths: Set<String> {
+        Set(selection.compactMap { if case .folder(let path) = $0 { path } else { nil } })
+    }
+
+    private func toggleSelection(_ key: LibraryItemKey) {
+        if selection.contains(key) { selection.remove(key) } else { selection.insert(key) }
+    }
+    private func toggleSelection(_ notebook: Notebook) { toggleSelection(.notebook(notebook.stableID)) }
+
+    /// Press and hold, then drag across notebooks to select (or deselect) a
+    /// whole run at once. The first notebook touched decides which. `location`
+    /// is in the space the notebook frames use; `inScroll` is the same point in
+    /// the scroll view's own coordinates.
+    private func beginDragSelect(at location: CGPoint, inScroll: CGPoint) {
+        dragSelectBase = selection
+        dragStart = location
+        dragFrameCache = itemFrames
+        let hitStart = itemFrames.first { $0.value.contains(location) }?.key
+        dragSelectAdds = hitStart.map { !selection.contains($0) } ?? true
+        isDragSelecting = true
+        moveDragSelect(to: location, inScroll: inScroll)
+        startDragAutoScroll()
+    }
+
+    private func moveDragSelect(to location: CGPoint, inScroll: CGPoint) {
+        guard isDragSelecting else { return }
+        let offset = scrollBox.view?.contentOffset.y ?? 0
+        dragFingerX = location.x
+        dragViewportY = inScroll.y - offset
+        dragContentBias = location.y - inScroll.y
+        updateDragSelection(to: location)
+    }
+
+    /// Selects everything between where the drag began and `location`, both in
+    /// scrolling-content coordinates. Frames seen earlier in the drag are kept,
+    /// because lazy rows that scroll away stop reporting theirs.
+    private func updateDragSelection(to location: CGPoint) {
+        dragFrameCache.merge(itemFrames) { $1 }
+        let rect = CGRect(x: min(dragStart.x, location.x), y: min(dragStart.y, location.y),
+                          width: abs(location.x - dragStart.x), height: abs(location.y - dragStart.y))
+        let hit = Set(dragFrameCache.filter { $0.value.intersects(rect) || $0.value.contains(location) }.keys)
+        let base = dragSelectBase ?? []
+        selection = dragSelectAdds ? base.union(hit) : base.subtracting(hit)
+    }
+
+    /// Scrolls the library while the finger rests near its top or bottom edge,
+    /// extending the selection as new items pass under it. The finger sends no
+    /// events while held still, so this runs on its own clock.
+    private func startDragAutoScroll() {
+        autoScrollTask?.cancel()
+        autoScrollTask = Task { @MainActor in
+            var last = ContinuousClock.now
+            while !Task.isCancelled && isDragSelecting {
+                try? await Task.sleep(for: .milliseconds(16))
+                let now = ContinuousClock.now
+                let dt = CGFloat((now - last) / .seconds(1))
+                last = now
+                guard let scroll = scrollBox.view else { continue }
+                let inset = scroll.adjustedContentInset
+                let velocity = LibraryDragSelect.autoScrollVelocity(
+                    fingerY: dragViewportY, top: inset.top, bottom: scroll.bounds.height - inset.bottom)
+                guard velocity != 0 else { continue }
+                let minY = -inset.top
+                let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+                let newY = min(max(scroll.contentOffset.y + velocity * dt, minY), maxY)
+                guard newY != scroll.contentOffset.y else { continue }
+                scroll.contentOffset.y = newY
+                updateDragSelection(to: CGPoint(x: dragFingerX, y: dragViewportY + newY + dragContentBias))
+            }
+        }
+    }
+
+    private func finishDragSelect() {
+        autoScrollTask?.cancel()
+        autoScrollTask = nil
+        dragSelectBase = nil
+        dragFrameCache = [:]
+        isDragSelecting = false
+    }
+
+    private func endSelecting() {
+        finishDragSelect()
+        isSelecting = false
+        selection = []
+        itemFrames = [:]
+    }
+
+    private func notebookCell(_ notebook: Notebook) -> some View {
         VStack(spacing: 0) {
+            if isSelecting {
+                Button { toggleSelection(notebook) } label: {
+                    NotebookCover(notebook: notebook)
+                        .overlay {
+                            if selectedNotebookIDs.contains(notebook.stableID) {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.accentColor, lineWidth: 3)
+                            }
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            LibrarySelectionBadge(isSelected: selectedNotebookIDs.contains(notebook.stableID)).padding(8)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selectedNotebookIDs.contains(notebook.stableID) ? .isSelected : [])
+                .accessibilityIdentifier("library-notebook-\(notebook.stableID)")
+            } else {
+                NavigationLink(value: NotebookDestination(notebookID: notebook.stableID)) {
+                    NotebookCover(notebook: notebook)
+                }
+                .buttonStyle(NotebookLiftButtonStyle())
+                .disabled(librarySection == .trash)
+                .draggable(NotebookDragPayload(notebookID: notebook.stableID)) {
+                    NotebookCover(notebook: notebook)
+                        .frame(width: 200)
+                        .rotationEffect(.degrees(-2))
+                        .shadow(color: .black.opacity(0.2), radius: 16, y: 10)
+                }
+                .accessibilityIdentifier("library-notebook-\(notebook.stableID)")
+            }
+
+            if librarySection == .trash, let trashedAt = notebook.trashedAt {
+                Text(TrashRetention.deletedLabel(trashedAt))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text("Removed in \(TrashRetention.daysRemaining(trashedAt)) days")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
+            if !isSelecting {
+                Menu {
+                    notebookActions(for: notebook)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("More actions for \(notebook.title)")
+            }
+        }
+        .transition(.scale(scale: 0.7).combined(with: .opacity))
+    }
+
+    private func notebookRow(_ notebook: Notebook) -> some View {
+        let selected = selectedNotebookIDs.contains(notebook.stableID)
+        return HStack(spacing: 4) {
+            if isSelecting {
+                Button { toggleSelection(notebook) } label: {
+                    NotebookListRow(notebook: notebook, isSelecting: true, isSelected: selected)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("library-notebook-\(notebook.stableID)")
+            } else {
+                NavigationLink(value: NotebookDestination(notebookID: notebook.stableID)) {
+                    NotebookListRow(notebook: notebook)
+                }
+                .buttonStyle(.plain)
+                .disabled(librarySection == .trash)
+                .draggable(NotebookDragPayload(notebookID: notebook.stableID))
+                .accessibilityIdentifier("library-notebook-\(notebook.stableID)")
+                Menu {
+                    notebookActions(for: notebook)
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("More actions for \(notebook.title)")
+            }
+        }
+    }
+
+    // Bulk actions treat notebooks and folders alike.
+    private var chosenNotebooks: [Notebook] { notebooks.filter { selectedNotebookIDs.contains($0.stableID) } }
+    private var chosenFolders: [NotebookFolder] { folders.filter { selectedFolderPaths.contains($0.path) } }
+
+    private func bulkFavorite() {
+        let makeFavorite = chosenNotebooks.contains { !$0.isFavorite } || chosenFolders.contains { !$0.isFavorite }
+        for notebook in chosenNotebooks { notebook.isFavorite = makeFavorite; notebook.modifiedAt = .now }
+        for folder in chosenFolders { folder.isFavorite = makeFavorite; folder.modifiedAt = .now }
+        _ = saveChanges()
+        endSelecting()
+    }
+
+    private func bulkArchive() {
+        let archiving = chosenNotebooks.contains { !$0.isEffectivelyArchived }
+            || chosenFolders.contains { !NotebookFolders.isArchived($0.path, in: folders) }
+        for notebook in chosenNotebooks where notebook.isEffectivelyArchived != archiving { toggleArchive(notebook) }
+        for folder in chosenFolders where NotebookFolders.isArchived(folder.path, in: folders) != archiving {
+            folder.isArchived = archiving
+            folder.modifiedAt = .now
+        }
+        _ = saveChanges()
+        endSelecting()
+    }
+
+    private func bulkTrash() {
+        // A trashed folder takes its notebooks with it, so only trash the
+        // notebooks that are not already inside a selected folder.
+        let folderPaths = selectedFolderPaths
+        for notebook in chosenNotebooks where Set(FolderPath.ancestors(including: notebook.folderName)).isDisjoint(with: folderPaths) {
+            notebook.trashedAt = .now
+            notebook.modifiedAt = .now
+        }
+        _ = saveChanges()
+        for folder in chosenFolders where folder.trashedAt == nil {
+            do { try NotebookFolders.trash(folder, in: context) } catch { operationError = error.localizedDescription }
+        }
+        NotificationCenter.default.post(name: .noteCorpusDidChange, object: nil)
+        endSelecting()
+    }
+
+    @ToolbarContentBuilder
+    private var selectionToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .bottomBar) {
+            if isSelecting {
+                Button("Move", systemImage: "folder") { movingSelection = true }
+                    .disabled(selectedNotebookIDs.isEmpty)
+                    .accessibilityIdentifier("library-bulk-move")
+                Spacer()
+                Button("Favorite", systemImage: "star") { bulkFavorite() }
+                    .disabled(selection.isEmpty)
+                    .accessibilityIdentifier("library-bulk-favorite")
+                Spacer()
+                Button(librarySection == .archive ? "Unarchive" : "Archive", systemImage: "archivebox") { bulkArchive() }
+                    .disabled(selection.isEmpty)
+                    .accessibilityIdentifier("library-bulk-archive")
+                Spacer()
+                Button("Trash", systemImage: "trash", role: .destructive) { confirmingBulkTrash = true }
+                    .disabled(selection.isEmpty)
+                    .accessibilityIdentifier("library-bulk-trash")
+            }
+        }
+    }
+
+    private func folderTile(_ folder: NotebookFolder) -> some View {
+        let key = LibraryItemKey.folder(folder.path)
+        return VStack(spacing: 0) {
             LibraryFolderTile(path: folder.path,
                               notebookCount: notebooks.filter { $0.folderName == folder.path && (folder.trashedAt != nil || $0.trashedAt == nil) }.count,
                               folderCount: folders.filter { $0.parentPath == folder.path && (folder.trashedAt != nil || !NotebookFolders.isTrashed($0.path, in: folders)) }.count,
                               colorHex: folder.colorHex, isFavorite: folder.isFavorite,
                               acceptsDrops: NotebookFolders.isAvailable(folder.path, in: folders),
+                              compact: true,
                               onOpen: { openFolder(folder.path) }, onMove: moveNotebooks)
                 .disabled(folder.trashedAt != nil)
+                .allowsHitTesting(!isSelecting)
+                .overlay(alignment: .trailing) {
+                    if !isSelecting {
+                        Menu { folderActions(for: folder) } label: {
+                            Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("More actions for \(folder.name)")
+                        .accessibilityIdentifier("library-folder-actions-\(folder.path)")
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if isSelecting { LibrarySelectionBadge(isSelected: selection.contains(key)).padding(6) }
+                }
+                .overlay {
+                    if isSelecting {
+                        Color.clear.contentShape(Rectangle()).onTapGesture { toggleSelection(key) }
+                            .accessibilityElement()
+                            .accessibilityLabel(folder.name)
+                            .accessibilityAddTraits(selection.contains(key) ? [.isButton, .isSelected] : .isButton)
+                            .accessibilityIdentifier("library-folder-select-\(folder.path)")
+                    }
+                }
             if let date = folder.trashedAt {
                 Text(TrashRetention.deletedLabel(date)).font(.caption2).foregroundStyle(.secondary)
                 Text("Removed in \(TrashRetention.daysRemaining(date)) days").font(.caption2).foregroundStyle(.tertiary)
             }
-            Menu { folderActions(for: folder) } label: {
-                Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("More actions for \(folder.name)")
-            .accessibilityIdentifier("library-folder-actions-\(folder.path)")
         }
         .transition(.scale(scale: 0.9).combined(with: .opacity))
     }
@@ -585,7 +851,21 @@ struct LibraryView: View {
         libraryContent
         .navigationTitle(libraryTitle)
         .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search notebooks, text, handwriting")
-        .onSubmit(of: .search) { performSearch() }
+        .searchSuggestions {
+            // Shown while the field is empty: tap to repeat an earlier search.
+            if searchText.isEmpty {
+                ForEach(RecentSearches.list(recentSearches), id: \.self) { query in
+                    Label(query, systemImage: "clock.arrow.circlepath").searchCompletion(query)
+                }
+                if !recentSearches.isEmpty {
+                    Button("Clear Recent Searches", role: .destructive) { recentSearches = "" }
+                }
+            }
+        }
+        .onSubmit(of: .search) {
+            recentSearches = RecentSearches.adding(searchText, to: recentSearches)
+            performSearch()
+        }
         .onChange(of: searchText) { _, newValue in
             searchAnswerTask?.cancel()
             assistantCoordinator.cancel()
@@ -610,8 +890,19 @@ struct LibraryView: View {
             }
         }
         .toolbar {
+            // An empty item is drawn as a blank glass circle on regular-width iPads.
+            if selectedFolder != nil || horizontalSizeClass == .compact || horizontalSizeClass == .regular {
             ToolbarItem(placement: .topBarLeading) {
                 HStack(spacing: 4) {
+                // The only sidebar toggle: the system ones are removed so there is
+                // never a second, or an empty, button.
+                if horizontalSizeClass == .regular {
+                    Button {
+                        withAnimation { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
+                    } label: { Image(systemName: "sidebar.leading").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Show or Hide Sidebar")
+                    .accessibilityIdentifier("library-sidebar-toggle")
+                }
                 if let selectedFolder {
                     Button {
                         let parent = FolderPath.parent(of: selectedFolder)
@@ -657,8 +948,52 @@ struct LibraryView: View {
                 }
                 }
             }
+            }
+            selectionToolbar
+            if canSelect {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isSelecting ? "Done" : "Select") {
+                        if isSelecting { endSelecting() } else { isSelecting = true }
+                    }
+                    .accessibilityIdentifier("library-select")
+                }
+                toolbarGap
+            }
             ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 4) {
+                    Menu {
+                        Section(AppLocalization.text("Sort")) {
+                            ForEach(LibrarySort.allCases, id: \.self) { sort in
+                                Button {
+                                    librarySort = sort.rawValue
+                                } label: {
+                                    Label(sort.label, systemImage: librarySort == sort.rawValue ? "checkmark" : sort.icon)
+                                }
+                            }
+                        }
+                        Section(AppLocalization.text("View")) {
+                            ForEach(LibraryLayout.allCases, id: \.self) { layout in
+                                Button {
+                                    libraryLayoutRaw = layout.rawValue
+                                } label: {
+                                    Label(layout.label, systemImage: libraryLayout == layout ? "checkmark" : layout.icon)
+                                }
+                                .accessibilityIdentifier("library-layout-\(layout.rawValue)")
+                            }
+                            Toggle("Show First Page on Covers", systemImage: "doc.richtext", isOn: $coverPreview)
+                                .accessibilityIdentifier("library-cover-preview")
+                        }
+                    } label: {
+                        Image(systemName: libraryLayout.icon)
+                            .font(.title3)
+                            .frame(width: 44, height: 44)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("Sort and View")
+                    .accessibilityIdentifier("library-sort-view")
+            }
+            toolbarGap
+            ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         newFolderName = ""
                         showingNewFolder = true
@@ -683,7 +1018,9 @@ struct LibraryView: View {
                     .contentShape(Rectangle())
                     .accessibilityLabel("New Notebook")
                     .accessibilityIdentifier("library-new-notebook")
-
+            }
+            toolbarGap
+            ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         if librarySection == .trash && (!sectionNotebooks.isEmpty || !visibleFolders.isEmpty) {
                             Section("Trash") {
@@ -717,8 +1054,16 @@ struct LibraryView: View {
                     }
                     .contentShape(Rectangle())
                     .accessibilityLabel("More")
-                }
             }
+        }
+    }
+
+    /// Separates the toolbar into one glass group per feature (iOS 26 merges
+    /// neighbouring items into a single capsule otherwise).
+    @ToolbarContentBuilder
+    private var toolbarGap: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
         }
     }
 
@@ -768,6 +1113,13 @@ struct LibraryView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This permanently removes every folder and notebook in the trash, including folder contents, and cannot be undone.")
+        }
+        .sheet(isPresented: $movingSelection) {
+            MoveNotebooksSheet(notebookIDs: Array(selectedNotebookIDs), existingFolders: allFolders, onMoved: endSelecting)
+        }
+        .confirmationDialog("Move \(selection.count) items to Trash?", isPresented: $confirmingBulkTrash, titleVisibility: .visible) {
+            Button("Move to Trash", role: .destructive) { bulkTrash() }
+            Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $movingToFolderNotebook) { notebook in
             MoveToFolderSheet(notebook: notebook, existingFolders: allFolders)
@@ -948,8 +1300,18 @@ struct LibraryView: View {
                 Text("No notebooks in \(librarySection.label) match the current folder and tag filters.")
             }
         } actions: {
-            Button("Clear Filters", action: clearFilters)
-                .buttonStyle(.borderedProminent)
+            if selectedFolder != nil && selectedTags.isEmpty && librarySection == .notes {
+                // An empty folder wants content, not a filter reset.
+                Button("New Notebook", systemImage: "plus") { showingNewNotebook = true }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("empty-folder-new-notebook")
+                Button("Import Document", systemImage: "doc.badge.plus") { activeImporter = .document }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("empty-folder-import")
+            } else {
+                Button("Clear Filters", action: clearFilters)
+                    .buttonStyle(.borderedProminent)
+            }
         }
     }
 
@@ -1038,16 +1400,6 @@ struct LibraryView: View {
                         .modifier(NotebookFolderDropTarget(path: folder, onMove: moveNotebooks))
                     }
                 }
-            }
-
-            Section(AppLocalization.text("Sort")) {
-                Picker("Notebook sort", selection: $librarySort) {
-                    ForEach(LibrarySort.allCases, id: \.self) { sort in
-                        Label(sort.label, systemImage: sort.icon).tag(sort.rawValue)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
             }
         }
         .listStyle(.sidebar)
@@ -1423,7 +1775,7 @@ private struct NotebookWorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            notebookTabBar
+            if selectedNotebook == nil { notebookTabBar }
             notebookContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -1459,6 +1811,15 @@ private struct NotebookWorkspaceView: View {
     }
 
     private var notebookTabBar: some View {
+        notebookTabStrip
+            .frame(height: 56)
+            .background(.bar)
+            .overlay(alignment: .bottom) { Divider() }
+    }
+
+    /// Back, the open notebooks and the new-tab button. Assistant and More
+    /// belong to the editor and are added after this by `NotebookView`.
+    private var notebookTabStrip: some View {
         HStack(spacing: 8) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
@@ -1481,6 +1842,9 @@ private struct NotebookWorkspaceView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                 }
+                .onAppear {
+                    if let selectedTabID { proxy.scrollTo(selectedTabID, anchor: .center) }
+                }
                 .onChange(of: selectedTabID) { _, newID in
                     if let newID {
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -1489,10 +1853,6 @@ private struct NotebookWorkspaceView: View {
                     }
                 }
             }
-
-            Rectangle()
-                .fill(Color.secondary.opacity(0.2))
-                .frame(width: 1, height: 26)
 
             Menu {
                 if availableNotebooks.isEmpty {
@@ -1514,11 +1874,7 @@ private struct NotebookWorkspaceView: View {
             }
             .accessibilityLabel("Open Notebook Tab")
             .accessibilityIdentifier("editor-add-tab")
-            .padding(.trailing, 8)
         }
-        .frame(height: 56)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
     }
 
     private func notebookTab(_ notebook: Notebook) -> some View {
@@ -1571,6 +1927,7 @@ private struct NotebookWorkspaceView: View {
             NotebookView(
                 notebook: selectedNotebook,
                 editorState: editorState,
+                tabStrip: AnyView(notebookTabStrip),
                 onOpenAssistantSource: openAssistantSource
             )
             // PencilKit owns stateful UIKit content, so switching notebooks
@@ -1688,6 +2045,13 @@ private var emptyState: some View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .accessibilityIdentifier("empty-new-notebook")
+                Button {
+                    activeImporter = .document
+                } label: {
+                    Label("Import a PDF or Image", systemImage: "doc.badge.plus")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("empty-import")
             }
         }
     }
@@ -2504,7 +2868,8 @@ struct BetterNotesSettingsSheet: View {
         }
         .navigationSplitViewStyle(.balanced)
         .sheet(isPresented: $showingAIProviderSettings) {
-            AIProviderSettingsSheet(service: ai)
+            // The form's Save and Cancel live in a navigation bar, which a bare sheet does not have.
+            NavigationStack { AIProviderSettingsSheet(service: ai) }
         }
         .sheet(isPresented: $showingNearbySync) { NearbySyncSheet() }
     }
